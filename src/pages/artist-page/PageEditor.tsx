@@ -13,6 +13,7 @@ import {
   Twitter,
   Facebook,
   Youtube,
+  HelpCircle,
 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../hooks/useAuth";
@@ -22,8 +23,10 @@ import {
   ODESLI_PLATFORM_MAP,
   PLATFORM_LABELS,
   PLATFORM_PRESETS,
+  SOCIAL_PLATFORMS,
 } from "../../lib/constants";
 import { toBaseSlug, slugToTitle } from "../../lib/utils";
+import type { PageSettings } from "../../types/database";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -141,6 +144,19 @@ export function PageEditor() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
 
+  // Funnel settings
+  const [pageSettings, setPageSettings] = useState<PageSettings>({});
+  const [openPopover, setOpenPopover] = useState<"funnel" | "auto" | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!openPopover) return;
+    const handler = () => setOpenPopover(null);
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [openPopover]);
+
   // Odesli smart detector
   const [detectUrl, setDetectUrl] = useState("");
   const [detecting, setDetecting] = useState(false);
@@ -155,6 +171,7 @@ export function PageEditor() {
   useEffect(() => {
     if (!user) return;
     setBannerUrl(profile?.banner_photo_url ?? null);
+    setPageSettings((profile?.page_settings as PageSettings) ?? {});
     // Slug is stored as "{artistSlug}/{customSlug}" — only expose the custom part
     const fullSlug = profile?.slug ?? "";
     const slashIdx = fullSlug.indexOf("/");
@@ -461,7 +478,14 @@ export function PageEditor() {
 
       await supabase
         .from("profiles")
-        .update({ slug: slugToSave })
+        .update({ slug: slugToSave, page_settings: pageSettings })
+        .eq("id", user.id);
+      await refreshProfile();
+    } else {
+      // Slug didn't change — still save page_settings if it was modified
+      await supabase
+        .from("profiles")
+        .update({ page_settings: pageSettings })
         .eq("id", user.id);
       await refreshProfile();
     }
@@ -494,22 +518,24 @@ export function PageEditor() {
   return (
     <div className="min-h-screen bg-black">
       {/* Sticky header */}
-      <div className="sticky top-0 z-10 bg-black/90 backdrop-blur-md border-b border-border px-5 pt-12 pb-4 flex items-center justify-between">
-        <div>
-          <h1 className="text-lg font-bold text-text-primary">
-            {slug ? slugToTitle(slug) : "Your"}
-          </h1>
-          <p className="text-xs text-text-muted">Page Editor</p>
+      <div className="sticky top-0 z-10 bg-black/90 backdrop-blur-md border-b border-border px-4 py-3 flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-text-primary truncate leading-tight">
+            {slug ? slugToTitle(slug) : "Your Page"}
+          </p>
+          <p className="text-[11px] text-text-muted leading-tight">
+            Page Editor
+          </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-3 shrink-0">
           {profile?.slug && slug && (
             <a
               href={`/${toBaseSlug(profile.artist_name ?? "")}/${slug}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-center gap-1.5 text-xs text-text-muted hover:text-text-primary transition-colors"
+              className="flex items-center gap-1 text-xs text-text-muted hover:text-text-primary transition-colors"
             >
-              Preview <ExternalLink size={12} />
+              Preview <ExternalLink size={11} />
             </a>
           )}
           <Button
@@ -523,7 +549,7 @@ export function PageEditor() {
         </div>
       </div>
 
-      <div className="px-5 py-8 flex flex-col gap-0">
+      <div className="px-5 pt-5 pb-8 flex flex-col gap-0">
         {/* ── Cover Art ── */}
         <SectionLabel>Cover Art</SectionLabel>
 
@@ -594,6 +620,236 @@ export function PageEditor() {
           <p className="text-xs text-text-muted mt-1.5">
             smallworldassist.com/{toBaseSlug(profile?.artist_name ?? "")}/{slug}
           </p>
+        )}
+
+        <Divider />
+
+        {/* ── Page Layout ── */}
+        <SectionLabel>Page Layout</SectionLabel>
+        <div className="flex items-center gap-2 mb-4">
+          <div className="flex flex-1 rounded-xl border border-border bg-surface overflow-hidden">
+            {(["classic", "funnel"] as const).map((mode) => (
+              <button
+                key={mode}
+                onClick={() => {
+                  setPageSettings((prev) => ({ ...prev, layout_mode: mode }));
+                  setSaved(false);
+                }}
+                className={[
+                  "flex-1 py-2.5 text-xs font-semibold capitalize transition-colors",
+                  (pageSettings.layout_mode ?? "classic") === mode
+                    ? "bg-accent text-white"
+                    : "text-text-secondary hover:text-text-primary",
+                ].join(" ")}
+              >
+                {mode === "funnel" ? (
+                  <span className="flex flex-col items-center gap-0.5">
+                    <span>Funnel</span>
+                    <span
+                      className={[
+                        "text-[9px] font-medium tracking-wider uppercase",
+                        (pageSettings.layout_mode ?? "classic") === "funnel"
+                          ? "opacity-70"
+                          : "opacity-40",
+                      ].join(" ")}
+                    >
+                      Recommended
+                    </span>
+                  </span>
+                ) : (
+                  mode
+                )}
+              </button>
+            ))}
+          </div>
+          <div className="relative" onMouseDown={(e) => e.stopPropagation()}>
+            <button
+              onClick={() =>
+                setOpenPopover(openPopover === "funnel" ? null : "funnel")
+              }
+              className="w-6 h-6 flex items-center justify-center text-text-muted hover:text-text-secondary transition-colors"
+            >
+              <HelpCircle size={14} />
+            </button>
+            {openPopover === "funnel" && (
+              <div className="absolute right-0 top-7 w-60 z-50 rounded-xl border border-white/10 bg-surface-raised/80 backdrop-blur-xl p-3 text-[11px] text-text-secondary leading-relaxed shadow-xl">
+                <strong className="text-text-primary block mb-1">
+                  Funnel layout
+                </strong>
+                Guides visitors toward one primary streaming platform with a
+                large branded CTA. Secondary platforms collapse into compact
+                pills below it, reducing decision paralysis and improving
+                click-through.
+              </div>
+            )}
+          </div>
+        </div>
+
+        {(pageSettings.layout_mode ?? "classic") === "funnel" && (
+          <div className="flex flex-col gap-5 mb-2">
+            {/* Primary link selector */}
+            <div>
+              <p className="text-xs text-text-secondary mb-2">Primary Link</p>
+              <div className="flex flex-col gap-1.5">
+                <button
+                  onClick={() => {
+                    setPageSettings((prev) => ({
+                      ...prev,
+                      primary_link_platform: null,
+                    }));
+                    setSaved(false);
+                  }}
+                  className={[
+                    "flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-colors",
+                    !pageSettings.primary_link_platform
+                      ? "bg-accent/15 text-accent border border-accent/30"
+                      : "text-text-secondary hover:text-text-primary",
+                  ].join(" ")}
+                >
+                  <span>Auto (recommended)</span>
+                  <span
+                    role="button"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOpenPopover(openPopover === "auto" ? null : "auto");
+                    }}
+                    className="ml-auto text-text-muted hover:text-text-secondary transition-colors"
+                  >
+                    <HelpCircle size={12} />
+                  </span>
+                </button>
+                {openPopover === "auto" && (
+                  <div className="rounded-xl border border-white/10 bg-surface-raised/80 backdrop-blur-xl p-3 text-[11px] text-text-secondary leading-relaxed shadow-xl">
+                    <strong className="text-text-primary block mb-1">
+                      Auto selection
+                    </strong>
+                    Picks the hero platform for each visitor individually. If a
+                    visitor has previously tapped a streaming link, that
+                    platform becomes their hero CTA on the next visit. New
+                    visitors see whichever platform is listed first.
+                  </div>
+                )}
+                {links
+                  .filter(
+                    (l) => l.is_visible && !SOCIAL_PLATFORMS.has(l.platform),
+                  )
+                  .map((l) => (
+                    <button
+                      key={l.platform}
+                      onClick={() => {
+                        setPageSettings((prev) => ({
+                          ...prev,
+                          primary_link_platform: l.platform,
+                        }));
+                        setSaved(false);
+                      }}
+                      className={[
+                        "flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-colors",
+                        pageSettings.primary_link_platform === l.platform
+                          ? "bg-accent/15 text-accent border border-accent/30"
+                          : "text-text-secondary hover:text-text-primary",
+                      ].join(" ")}
+                    >
+                      <PlatformIcon platform={l.platform} />
+                      {platformLabel(l.platform, l.label)}
+                    </button>
+                  ))}
+              </div>
+            </div>
+
+            {/* Hero label */}
+            <div>
+              <p className="text-xs text-text-secondary mb-2">
+                Hero Text (optional)
+              </p>
+              <input
+                value={pageSettings.hero_label ?? ""}
+                onChange={(e) => {
+                  setPageSettings((prev) => ({
+                    ...prev,
+                    hero_label: e.target.value || null,
+                  }));
+                  setSaved(false);
+                }}
+                placeholder="Listen now"
+                className="w-full bg-surface-raised rounded-lg px-3 py-2.5 text-xs text-text-primary outline-none border border-transparent focus:border-accent transition-all"
+              />
+              <p className="text-[10px] text-text-muted mt-1">
+                Leave blank for default
+              </p>
+            </div>
+
+            {/* Collapse toggle */}
+            <button
+              onClick={() => {
+                setPageSettings((prev) => ({
+                  ...prev,
+                  secondary_display:
+                    (prev.secondary_display ?? "expanded") === "expanded"
+                      ? "collapsed"
+                      : "expanded",
+                }));
+                setSaved(false);
+              }}
+              className="flex items-center justify-between px-3 py-2.5 rounded-lg bg-surface-raised text-xs"
+            >
+              <span className="text-text-secondary">
+                Collapse other platforms
+              </span>
+              <span
+                className={[
+                  "w-9 h-5 rounded-full transition-colors relative shrink-0",
+                  (pageSettings.secondary_display ?? "expanded") === "collapsed"
+                    ? "bg-accent"
+                    : "bg-border",
+                ].join(" ")}
+              >
+                <span
+                  className={[
+                    "absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform",
+                    (pageSettings.secondary_display ?? "expanded") ===
+                    "collapsed"
+                      ? "translate-x-4"
+                      : "",
+                  ].join(" ")}
+                />
+              </span>
+            </button>
+
+            {/* Return message toggle */}
+            <button
+              onClick={() => {
+                setPageSettings((prev) => ({
+                  ...prev,
+                  show_return_message: !(prev.show_return_message ?? true),
+                }));
+                setSaved(false);
+              }}
+              className="flex items-center justify-between px-3 py-2.5 rounded-lg bg-surface-raised text-xs"
+            >
+              <span className="text-text-secondary">
+                Show return visitor message
+              </span>
+              <span
+                className={[
+                  "w-9 h-5 rounded-full transition-colors relative shrink-0",
+                  (pageSettings.show_return_message ?? true)
+                    ? "bg-accent"
+                    : "bg-border",
+                ].join(" ")}
+              >
+                <span
+                  className={[
+                    "absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform",
+                    (pageSettings.show_return_message ?? true)
+                      ? "translate-x-4"
+                      : "",
+                  ].join(" ")}
+                />
+              </span>
+            </button>
+          </div>
         )}
 
         <Divider />

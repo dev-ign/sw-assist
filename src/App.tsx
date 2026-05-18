@@ -10,6 +10,7 @@ import { PageEditor } from "./pages/artist-page/PageEditor";
 import { EpkEditor } from "./pages/epk/EpkEditor";
 import { ArtistPage } from "./pages/public/ArtistPage";
 import { EpkPage } from "./pages/public/EpkPage";
+import { Analytics } from "./pages/analytics/Analytics";
 
 function Spinner() {
   return (
@@ -32,16 +33,6 @@ function OnboardingGuard({ children }: { children: React.ReactNode }) {
   if (profile?.onboarding_completed)
     return <Navigate to="/dashboard" replace />;
   return <>{children}</>;
-}
-
-function ComingSoon({ label }: { label: string }) {
-  return (
-    <div className="flex flex-col items-center justify-center min-h-[60vh] gap-3 px-6">
-      <p className="text-[var(--color-text-muted)] text-sm">
-        {label} — coming soon
-      </p>
-    </div>
-  );
 }
 
 function AppRoutes() {
@@ -77,7 +68,7 @@ function AppRoutes() {
         <Route path="/dashboard" element={<Dashboard />} />
         <Route path="/page" element={<PageEditor />} />
         <Route path="/epk" element={<EpkEditor />} />
-        <Route path="/analytics" element={<ComingSoon label="Analytics" />} />
+        <Route path="/analytics" element={<Analytics />} />
         <Route path="/profile/edit" element={<EditProfile />} />
       </Route>
 

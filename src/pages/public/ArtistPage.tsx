@@ -6,11 +6,12 @@ import {
   Facebook,
   Youtube,
   ExternalLink,
+  Music2,
 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useColorExtractor } from "../../hooks/useColorExtractor";
 import { PLATFORM_LABELS, SOCIAL_PLATFORMS } from "../../lib/constants";
-import type { Profile, Link } from "../../types/database";
+import type { Profile, Link, PageSettings } from "../../types/database";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -38,6 +39,7 @@ const VISITOR_TOKEN_KEY = "sw-assist-visitor-token";
 const ACTIVE_VISIT_KEY_PREFIX = "sw-assist-active-visit:";
 const PAGE_VIEW_SENT_KEY_PREFIX = "sw-assist-page-view-sent:";
 const PREFERRED_PLATFORM_KEY = "sw-assist-preferred-platform";
+const RETURN_VISIT_KEY_PREFIX = "sw-assist-return-visit:";
 const VISIT_CACHE_TTL_MS = 15_000;
 const inFlightVisits = new Map<string, Promise<CreateVisitResult | null>>();
 
@@ -57,6 +59,10 @@ interface EventMetadata {
   section?: LinkSection;
   destination_domain?: string;
   is_primary?: boolean;
+  layout_mode?: "classic" | "funnel";
+  funnel_step?: "listen" | "follow";
+  is_returning?: boolean;
+  last_preferred_platform?: string;
 }
 
 function getTrackingHeaders() {
@@ -163,9 +169,7 @@ function reorderStreamingLinks(
 
   const preferredIndex = links.findIndex((link) => {
     if (preferredPlatform === "youtube") {
-      return (
-        link.platform === "youtube" || link.platform === "youtube_music"
-      );
+      return link.platform === "youtube" || link.platform === "youtube_music";
     }
     return link.platform === preferredPlatform;
   });
@@ -180,7 +184,9 @@ function reorderStreamingLinks(
   ];
 }
 
-async function createVisit(profileId: string): Promise<CreateVisitResult | null> {
+async function createVisit(
+  profileId: string,
+): Promise<CreateVisitResult | null> {
   const pageKey = `${ACTIVE_VISIT_KEY_PREFIX}${window.location.pathname}${window.location.search}`;
   const cachedVisit = window.sessionStorage.getItem(pageKey);
 
@@ -350,11 +356,48 @@ function LinkButton({ link, onPress }: { link: Link; onPress: () => void }) {
   return (
     <button
       onClick={onPress}
-      className="w-full flex items-center justify-center gap-2 px-5 py-4 rounded-2xl bg-white/15 hover:bg-white/25 active:scale-[0.98] backdrop-blur-sm border border-white/20 text-white font-semibold text-sm transition-all duration-150"
+      className="w-full cursor-pointer flex items-center justify-center gap-2 px-5 py-4 rounded-2xl bg-white/15 hover:bg-white/25 active:scale-[0.98] backdrop-blur-sm border border-white/20 text-white font-semibold text-sm transition-all duration-150"
     >
       {linkLabel(link)}
     </button>
   );
+}
+
+// ─── Funnel helpers ──────────────────────────────────────────────────────────
+
+function resolveHeroCTA(
+  streamingLinks: Link[],
+  pageSettings: PageSettings,
+  preferredPlatform: PreferredPlatform | null,
+): { hero: Link; secondary: Link[] } | null {
+  if (streamingLinks.length === 0) return null;
+
+  let heroLink: Link | undefined;
+
+  // 1. Artist explicitly set a primary platform
+  if (pageSettings.primary_link_platform) {
+    heroLink = streamingLinks.find(
+      (l) => l.platform === pageSettings.primary_link_platform,
+    );
+  }
+
+  // 2. Visitor has a preferred platform
+  if (!heroLink && preferredPlatform) {
+    heroLink = streamingLinks.find((l) => {
+      if (preferredPlatform === "youtube") {
+        return l.platform === "youtube" || l.platform === "youtube_music";
+      }
+      return l.platform === preferredPlatform;
+    });
+  }
+
+  // 3. First streaming link by display order
+  if (!heroLink) {
+    heroLink = streamingLinks[0];
+  }
+
+  const secondary = streamingLinks.filter((l) => l.id !== heroLink!.id);
+  return { hero: heroLink, secondary };
 }
 
 // ─── Main component ───────────────────────────────────────────────────────────
@@ -370,6 +413,8 @@ export function ArtistPage() {
   const [links, setLinks] = useState<Link[]>([]);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [showMorePlatforms, setShowMorePlatforms] = useState(false);
+  const [isReturning, setIsReturning] = useState(false);
   const visitIdRef = useRef<string | null>(null);
 
   const { colors } = useColorExtractor(profile?.banner_photo_url);
@@ -406,24 +451,34 @@ export function ArtistPage() {
       setLinks(linksData ?? []);
       setLoading(false);
 
+      const returnKey = `${RETURN_VISIT_KEY_PREFIX}${profileData.id}`;
+      const returning = window.localStorage.getItem(returnKey) === "1";
+      setIsReturning(returning);
+      window.localStorage.setItem(returnKey, "1");
+
       const visit = await createVisit(profileData.id);
       if (visit) {
         visitIdRef.current = visit.visitId;
         if (!hasSentPageView(visit.visitId)) {
           markPageViewSent(visit.visitId);
-          trackEvent(
-            profileData.id,
-            visit.visitId,
-            "page_view",
-            {
-              source_param: readVisitSource(),
-              has_streaming_links:
-                (linksData ?? []).some((l) => !SOCIAL_PLATFORMS.has(l.platform)),
-              has_social_links:
-                (linksData ?? []).some((l) => SOCIAL_PLATFORMS.has(l.platform)),
-              visible_link_count: (linksData ?? []).length,
-            },
-          );
+          trackEvent(profileData.id, visit.visitId, "page_view", {
+            source_param: readVisitSource(),
+            has_streaming_links: (linksData ?? []).some(
+              (l) => !SOCIAL_PLATFORMS.has(l.platform),
+            ),
+            has_social_links: (linksData ?? []).some((l) =>
+              SOCIAL_PLATFORMS.has(l.platform),
+            ),
+            visible_link_count: (linksData ?? []).length,
+          });
+        }
+        const ps = (profileData.page_settings ?? {}) as PageSettings;
+        if (returning && ps.show_return_message !== false) {
+          const preferred = readPreferredPlatform();
+          trackEvent(profileData.id, visit.visitId, "return_prompt_view", {
+            is_returning: true,
+            last_preferred_platform: preferred ?? undefined,
+          });
         }
       }
     }
@@ -465,11 +520,40 @@ export function ArtistPage() {
 
   const streamingLinks = links.filter((l) => !SOCIAL_PLATFORMS.has(l.platform));
   const socialLinks = links.filter((l) => SOCIAL_PLATFORMS.has(l.platform));
+  const preferredPlatform = readPreferredPlatform();
   const orderedStreamingLinks = reorderStreamingLinks(
     streamingLinks,
-    readPreferredPlatform(),
+    preferredPlatform,
   );
   const sourceParam = readVisitSource();
+
+  // ── Funnel resolution ───────────────────────────────────────────────────
+
+  const pageSettings = (profile.page_settings as PageSettings) ?? {};
+  const layoutMode = pageSettings.layout_mode ?? "classic";
+  const isFunnel = layoutMode === "funnel";
+  const funnelResolved = isFunnel
+    ? resolveHeroCTA(orderedStreamingLinks, pageSettings, preferredPlatform)
+    : null;
+  const secondaryStreamingLinks = funnelResolved
+    ? reorderStreamingLinks(funnelResolved.secondary, preferredPlatform)
+    : [];
+  const heroLabel = pageSettings.hero_label || "Listen now";
+  const secondaryCollapsed =
+    (pageSettings.secondary_display ?? "expanded") === "collapsed";
+
+  // ── Return visitor ──────────────────────────────────────────────────────
+
+  const showReturnBanner =
+    isReturning && pageSettings.show_return_message !== false;
+  const preferredLabel = preferredPlatform
+    ? (PLATFORM_LABELS[preferredPlatform] ?? null)
+    : null;
+  const returnMessage = preferredLabel
+    ? `Welcome back — still listening on ${preferredLabel}?`
+    : "Good to see you again";
+
+  // ── Tracking helpers ────────────────────────────────────────────────────
 
   function trackArtistPageEvent(
     eventType: string,
@@ -501,32 +585,45 @@ export function ArtistPage() {
       metadata.section = options.section;
       metadata.destination_domain =
         getDestinationDomain(options.link.url) ?? undefined;
-      metadata.is_primary = false;
+      if (metadata.is_primary === undefined) metadata.is_primary = false;
     }
 
     trackEvent(profile.id, visitId, eventType, metadata, options?.link?.id);
+  }
+
+  function savePlatformPreference(link: Link) {
+    const visitId = visitIdRef.current;
+    const pref =
+      link.platform === "youtube_music"
+        ? "youtube"
+        : isPreferredPlatform(link.platform)
+          ? link.platform
+          : null;
+
+    if (pref) {
+      savePreferredPlatform(pref);
+      if (profile && visitId) {
+        updateVisitPreference(profile.id, visitId, pref);
+      }
+    }
   }
 
   function handleLinkPress(
     link: Link,
     section: LinkSection,
     position: number,
+    funnelMeta?: { is_primary: boolean; funnel_step: "listen" | "follow" },
   ) {
-    const visitId = visitIdRef.current;
-
     if (section === "streaming") {
-      const preferredPlatform =
-        link.platform === "youtube_music"
-          ? "youtube"
-          : isPreferredPlatform(link.platform)
-            ? link.platform
-            : null;
+      savePlatformPreference(link);
+    }
 
-      if (preferredPlatform) {
-        savePreferredPlatform(preferredPlatform);
-        if (profile && visitId) {
-          updateVisitPreference(profile.id, visitId, preferredPlatform);
-        }
+    const extraMeta: EventMetadata = {};
+    if (isFunnel) {
+      extraMeta.layout_mode = "funnel";
+      if (funnelMeta) {
+        extraMeta.is_primary = funnelMeta.is_primary;
+        extraMeta.funnel_step = funnelMeta.funnel_step;
       }
     }
 
@@ -534,10 +631,115 @@ export function ArtistPage() {
       link,
       section,
       position,
+      metadata: extraMeta,
     });
+
+    // In funnel mode, hero CTA also fires cta_click
+    if (funnelMeta?.is_primary) {
+      trackArtistPageEvent("cta_click", {
+        link,
+        section,
+        position,
+        metadata: {
+          is_primary: true,
+          layout_mode: "funnel",
+          funnel_step: "listen",
+        },
+      });
+    }
 
     window.open(link.url, "_blank", "noopener,noreferrer");
   }
+
+  // ── Shared sections ─────────────────────────────────────────────────────
+
+  const bannerBg = profile.banner_photo_url && (
+    <div
+      className="absolute inset-0 rounded-3xl overflow-hidden"
+      style={{
+        WebkitMaskImage:
+          "linear-gradient(to bottom, black 0%, transparent 50%)",
+        maskImage: "linear-gradient(to bottom, black 0%, transparent 50%)",
+      }}
+    >
+      <img
+        src={profile.banner_photo_url}
+        alt=""
+        aria-hidden={true}
+        crossOrigin="anonymous"
+        className="absolute inset-0 w-full h-full object-cover scale-108 blur-xl"
+      />
+      <div className="absolute inset-0 bg-black/50" />
+    </div>
+  );
+
+  const coverArt = profile.banner_photo_url ? (
+    <img
+      src={profile.banner_photo_url}
+      alt={profile.artist_name ?? "Artist"}
+      crossOrigin="anonymous"
+      className="w-36 h-36 rounded-2xl object-cover shadow-2xl"
+    />
+  ) : (
+    <div className="w-36 h-36 rounded-2xl bg-white/10 shadow-2xl" />
+  );
+
+  const artistInfo = (
+    <div className="text-center flex flex-col gap-2">
+      <h1 className="text-3xl font-bold text-white leading-tight drop-shadow-sm">
+        {profile.artist_name}
+      </h1>
+      {profile.genre && profile.genre.length > 0 && (
+        <div className="flex flex-wrap justify-center gap-1.5">
+          {profile.genre.map((g) => (
+            <span
+              key={g}
+              className="px-2.5 py-0.5 rounded-full text-[10px] font-medium text-white/70 bg-white/10 border border-white/15"
+            >
+              {g}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  const socialSection = socialLinks.length > 0 && (
+    <div className="w-full flex flex-col items-center gap-3">
+      {isFunnel && (
+        <p className="text-xs font-medium text-white/50 uppercase tracking-wider">
+          Follow along
+        </p>
+      )}
+      <div className="flex gap-3">
+        {socialLinks.map((link, index) => (
+          <button
+            key={link.id}
+            onClick={() =>
+              handleLinkPress(
+                link,
+                "social",
+                index,
+                isFunnel
+                  ? { is_primary: false, funnel_step: "follow" }
+                  : undefined,
+              )
+            }
+            aria-label={linkLabel(link)}
+            className="w-10 h-10 cursor-pointer rounded-full bg-white/15 hover:bg-white/25 active:scale-95 backdrop-blur-sm border border-white/20 flex items-center justify-center text-white transition-all duration-150"
+          >
+            <SocialIcon platform={link.platform} />
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
+  const footer = (
+    <p className="text-[10px] text-white/30 mt-4 tracking-widest uppercase">
+      Small World Assist
+    </p>
+  );
 
   // ── Render ─────────────────────────────────────────────────────────────────
 
@@ -551,96 +753,135 @@ export function ArtistPage() {
         }}
       >
         <div className="w-full max-w-sm header relative">
-          {/* Blurred cover art background — fades out at the bottom into the page gradient */}
-          {profile.banner_photo_url && (
-            <div
-              className="absolute inset-0 rounded-3xl overflow-hidden"
-              style={{
-                WebkitMaskImage:
-                  "linear-gradient(to bottom, black 0%, transparent 50%)",
-                maskImage:
-                  "linear-gradient(to bottom, black 0%, transparent 50%)",
-              }}
-            >
-              <img
-                src={profile.banner_photo_url}
-                alt=""
-                aria-hidden={true}
-                crossOrigin="anonymous"
-                className="absolute inset-0 w-full h-full object-cover scale-108 blur-xl"
-              />
-              {/* Dark overlay so content pops */}
-              <div className="absolute inset-0 bg-black/50" />
-            </div>
-          )}
+          {bannerBg}
 
-          {/* Content */}
           <div className="relative flex flex-col items-center gap-6 px-5 pt-10 pb-8">
-            {/* Cover art */}
-            {profile.banner_photo_url ? (
-              <img
-                src={profile.banner_photo_url}
-                alt={profile.artist_name ?? "Artist"}
-                crossOrigin="anonymous"
-                className="w-36 h-36 rounded-2xl object-cover shadow-2xl"
-              />
-            ) : (
-              <div className="w-36 h-36 rounded-2xl bg-white/10 shadow-2xl" />
-            )}
+            {coverArt}
+            {artistInfo}
 
-            {/* Artist info */}
-            <div className="text-center flex flex-col gap-2">
-              <h1 className="text-3xl font-bold text-white leading-tight drop-shadow-sm">
-                {profile.artist_name}
-              </h1>
-
-              {profile.genre && profile.genre.length > 0 && (
-                <div className="flex flex-wrap justify-center gap-1.5">
-                  {profile.genre.map((g) => (
-                    <span
-                      key={g}
-                      className="px-2.5 py-0.5 rounded-full text-[10px] font-medium text-white/70 bg-white/10 border border-white/15"
-                    >
-                      {g}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Streaming / music links */}
-            {orderedStreamingLinks.length > 0 && (
-              <div className="w-full flex flex-col gap-3">
-                {orderedStreamingLinks.map((link, index) => (
-                  <LinkButton
-                    key={link.id}
-                    link={link}
-                    onPress={() => handleLinkPress(link, "streaming", index)}
-                  />
-                ))}
+            {showReturnBanner && (
+              <div
+                className="flex items-center gap-2 px-4 py-2.5 rounded-full backdrop-blur-sm border border-white/15 text-xs text-white/70"
+                style={{ backgroundColor: `${colors[0]}25` }}
+              >
+                <Music2 size={11} className="opacity-60 shrink-0" />
+                <span>{returnMessage}</span>
               </div>
             )}
 
-            {/* Social media icon row */}
-            {socialLinks.length > 0 && (
-              <div className="flex gap-3">
-                {socialLinks.map((link, index) => (
+            {isFunnel && funnelResolved ? (
+              <>
+                {/* ── Hero CTA ── */}
+                <div className="w-full flex flex-col items-center gap-3">
+                  <p className="text-xs font-medium text-white/50 uppercase tracking-wider">
+                    {heroLabel}
+                  </p>
                   <button
-                    key={link.id}
-                    onClick={() => handleLinkPress(link, "social", index)}
-                    aria-label={linkLabel(link)}
-                    className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 active:scale-95 backdrop-blur-sm border border-white/20 flex items-center justify-center text-white transition-all duration-150"
+                    onClick={() =>
+                      handleLinkPress(funnelResolved.hero, "streaming", 0, {
+                        is_primary: true,
+                        funnel_step: "listen",
+                      })
+                    }
+                    className="w-full cursor-pointer flex items-center justify-center gap-2.5 px-6 py-5 rounded-2xl backdrop-blur-xl border border-white/20 text-white font-bold text-base transition-all duration-150 active:scale-[0.97]"
+                    style={{
+                      backgroundColor: `${colors[0]}cc`,
+                      boxShadow: `0 10px 40px -10px ${colors[0]}4d`,
+                    }}
                   >
-                    <SocialIcon platform={link.platform} />
+                    {linkLabel(funnelResolved.hero)}
                   </button>
-                ))}
-              </div>
+                </div>
+
+                {/* ── Secondary streaming links ── */}
+                {secondaryStreamingLinks.length > 0 && (
+                  <div className="w-full flex flex-col items-center gap-3">
+                    {secondaryCollapsed ? (
+                      <>
+                        <button
+                          onClick={() =>
+                            setShowMorePlatforms(!showMorePlatforms)
+                          }
+                          className="cursor-pointer text-xs text-white/50 hover:text-white/70 transition-colors"
+                        >
+                          {showMorePlatforms
+                            ? "Show less"
+                            : `Also available on (${secondaryStreamingLinks.length})`}
+                        </button>
+                        {showMorePlatforms && (
+                          <div className="flex flex-wrap justify-center gap-2">
+                            {secondaryStreamingLinks.map((link, index) => (
+                              <button
+                                key={link.id}
+                                onClick={() =>
+                                  handleLinkPress(
+                                    link,
+                                    "streaming",
+                                    index + 1,
+                                    {
+                                      is_primary: false,
+                                      funnel_step: "listen",
+                                    },
+                                  )
+                                }
+                                className="cursor-pointer flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-[0.97] backdrop-blur-sm border border-white/15 text-white/80 text-xs font-medium transition-all duration-150"
+                              >
+                                {linkLabel(link)}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-xs font-medium text-white/40 uppercase tracking-wider">
+                          Also available on
+                        </p>
+                        <div className="flex flex-wrap justify-center gap-2">
+                          {secondaryStreamingLinks.map((link, index) => (
+                            <button
+                              key={link.id}
+                              onClick={() =>
+                                handleLinkPress(link, "streaming", index + 1, {
+                                  is_primary: false,
+                                  funnel_step: "listen",
+                                })
+                              }
+                              className="cursor-pointer flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-[0.97] backdrop-blur-sm border border-white/15 text-white/80 text-xs font-medium transition-all duration-150"
+                            >
+                              {linkLabel(link)}
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {socialSection}
+              </>
+            ) : (
+              <>
+                {/* ── Classic layout (unchanged) ── */}
+                {orderedStreamingLinks.length > 0 && (
+                  <div className="w-full flex flex-col gap-3">
+                    {orderedStreamingLinks.map((link, index) => (
+                      <LinkButton
+                        key={link.id}
+                        link={link}
+                        onPress={() =>
+                          handleLinkPress(link, "streaming", index)
+                        }
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {socialSection}
+              </>
             )}
 
-            {/* Footer */}
-            <p className="text-[10px] text-white/30 mt-4 tracking-widest uppercase">
-              Small World Assist
-            </p>
+            {footer}
           </div>
         </div>
       </div>
