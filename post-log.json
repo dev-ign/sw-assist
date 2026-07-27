@@ -10,33 +10,32 @@
   "tool_name": "Edit",
   "tool_input": {
     "file_path": "/Users/jonathanferreira/Documents/app_projects/sw-assist/.gitignore",
-    "old_string": "SMALL_WORLD_ASSIST.md",
-    "new_string": "*.md",
+    "old_string": "*.md",
+    "new_string": "*.md\n.claude/",
     "replace_all": false
   },
   "tool_response": {
     "filePath": "/Users/jonathanferreira/Documents/app_projects/sw-assist/.gitignore",
-    "oldString": "SMALL_WORLD_ASSIST.md",
-    "newString": "*.md",
-    "originalFile": "# Logs\nlogs\n*.log\nnpm-debug.log*\nyarn-debug.log*\nyarn-error.log*\npnpm-debug.log*\nlerna-debug.log*\n\nnode_modules\ndist\ndist-ssr\n*.local\n\n# Editor directories and files\n.vscode/*\n!.vscode/extensions.json\n.idea\n.DS_Store\n*.suo\n*.ntvs*\n*.njsproj\n*.sln\n*.sw?\nSMALL_WORLD_ASSIST.md\n",
+    "oldString": "*.md",
+    "newString": "*.md\n.claude/",
+    "originalFile": "# Logs\nlogs\n*.log\nnpm-debug.log*\nyarn-debug.log*\nyarn-error.log*\npnpm-debug.log*\nlerna-debug.log*\n\nnode_modules\ndist\ndist-ssr\n*.local\n\n# Editor directories and files\n.vscode/*\n!.vscode/extensions.json\n.idea\n.DS_Store\n*.suo\n*.ntvs*\n*.njsproj\n*.sln\n*.sw?\n*.md\n",
     "structuredPatch": [
       {
-        "oldStart": 22,
-        "oldLines": 4,
-        "newStart": 22,
+        "oldStart": 23,
+        "oldLines": 3,
+        "newStart": 23,
         "newLines": 4,
         "lines": [
-          " *.njsproj",
           " *.sln",
           " *.sw?",
-          "-SMALL_WORLD_ASSIST.md",
-          "+*.md"
+          " *.md",
+          "+.claude/"
         ]
       }
     ],
     "userModified": false,
     "replaceAll": false
   },
-  "tool_use_id": "toolu_01SC9NR3W3C4xHutfgjEagwh",
-  "duration_ms": 13
+  "tool_use_id": "toolu_01TsFkjgvE6vKugefczYYJxF",
+  "duration_ms": 4
 }
