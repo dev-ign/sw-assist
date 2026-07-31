@@ -25,6 +25,8 @@ export interface Profile {
   location: string | null;
   profile_photo_url: string | null;
   banner_photo_url: string | null;
+  handle: string | null;
+  /** @deprecated Legacy public path. Use `handle` for routing and lookup. */
   slug: string | null;
   subscription_tier: SubscriptionTier;
   goals: Record<string, unknown> | null;
@@ -125,62 +127,72 @@ export interface Event {
   created_at: string;
 }
 
+type DatabaseRow<T> = { [K in keyof T]: T[K] };
+type DatabaseInsert<T, RequiredKey extends keyof T> = Partial<DatabaseRow<T>> &
+  Pick<T, RequiredKey>;
+type DatabaseUpdate<T> = Partial<DatabaseRow<T>>;
+
 // Supabase Database type map
 // Relationships array is required by the Supabase client generics
 export interface Database {
   public: {
     Tables: {
       profiles: {
-        Row: Profile;
-        Insert: Partial<Omit<Profile, "id">> & { id: string };
-        Update: Partial<Omit<Profile, "id">>;
+        Row: DatabaseRow<Profile>;
+        Insert: DatabaseInsert<Profile, "id">;
+        Update: DatabaseUpdate<Profile>;
         Relationships: [];
       };
       links: {
-        Row: Link;
-        Insert: Omit<Link, "id" | "created_at" | "click_count">;
-        Update: Partial<Omit<Link, "id" | "created_at">>;
+        Row: DatabaseRow<Link>;
+        Insert: DatabaseInsert<Link, "profile_id" | "platform" | "label" | "url">;
+        Update: DatabaseUpdate<Link>;
         Relationships: [];
       };
       tracks: {
-        Row: Track;
-        Insert: Omit<Track, "id" | "created_at" | "play_count">;
-        Update: Partial<Omit<Track, "id" | "created_at">>;
+        Row: DatabaseRow<Track>;
+        Insert: DatabaseInsert<Track, "profile_id" | "title">;
+        Update: DatabaseUpdate<Track>;
         Relationships: [];
       };
       shows: {
-        Row: Show;
-        Insert: Omit<Show, "id" | "created_at">;
-        Update: Partial<Omit<Show, "id" | "created_at">>;
+        Row: DatabaseRow<Show>;
+        Insert: DatabaseInsert<Show, "profile_id" | "venue_name" | "city" | "date">;
+        Update: DatabaseUpdate<Show>;
         Relationships: [];
       };
       epk: {
-        Row: Epk;
-        Insert: Omit<Epk, "id" | "created_at" | "updated_at" | "view_count">;
-        Update: Partial<Omit<Epk, "id" | "created_at">>;
+        Row: DatabaseRow<Epk>;
+        Insert: DatabaseInsert<Epk, "profile_id">;
+        Update: DatabaseUpdate<Epk>;
         Relationships: [];
       };
       ai_briefings: {
-        Row: AiBriefing;
-        Insert: Omit<AiBriefing, "id" | "created_at">;
-        Update: Partial<Omit<AiBriefing, "id" | "created_at">>;
+        Row: DatabaseRow<AiBriefing>;
+        Insert: DatabaseInsert<AiBriefing, "profile_id" | "content">;
+        Update: DatabaseUpdate<AiBriefing>;
         Relationships: [];
       };
       visits: {
-        Row: Visit;
-        Insert: Omit<Visit, "id" | "created_at" | "device" | "referrer">;
-        Update: Partial<Omit<Visit, "id" | "created_at">>;
+        Row: DatabaseRow<Visit>;
+        Insert: DatabaseInsert<Visit, "profile_id" | "source">;
+        Update: DatabaseUpdate<Visit>;
         Relationships: [];
       };
       events: {
-        Row: Event;
-        Insert: Omit<Event, "id" | "created_at">;
-        Update: Partial<Omit<Event, "id" | "created_at">>;
+        Row: DatabaseRow<Event>;
+        Insert: DatabaseInsert<Event, "visit_id" | "profile_id" | "event_type">;
+        Update: DatabaseUpdate<Event>;
         Relationships: [];
       };
     };
     Views: Record<string, never>;
-    Functions: Record<string, never>;
+    Functions: {
+      claim_profile_handle: {
+        Args: { requested_handle: string; allow_suffix?: boolean };
+        Returns: string;
+      };
+    };
     Enums: Record<string, never>;
     CompositeTypes: Record<string, never>;
   };

@@ -3,6 +3,10 @@ import { useParams } from "react-router-dom";
 import { ExternalLink, Star } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import type { Epk, Profile, Show, Track } from "../../types/database";
+import {
+  normalizePublicHandle,
+  validatePublicHandle,
+} from "../../lib/publicUrls";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -46,11 +50,14 @@ function formatReleaseDate(dateStr: string) {
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export function EpkPage() {
-  const { artistSlug, pageSlug } = useParams<{
-    artistSlug: string;
-    pageSlug: string;
-  }>();
-  const slug = artistSlug && pageSlug ? `${artistSlug}/${pageSlug}` : null;
+  const { handle: routeHandle } = useParams<{ handle: string }>();
+  const normalizedHandle = routeHandle
+    ? normalizePublicHandle(routeHandle)
+    : null;
+  const handleValidation = normalizedHandle
+    ? validatePublicHandle(normalizedHandle)
+    : null;
+  const handle = handleValidation?.valid ? handleValidation.handle : null;
 
   const [profile, setProfile] = useState<Profile | null>(null);
   const [epk, setEpk] = useState<Epk | null>(null);
@@ -58,22 +65,33 @@ export function EpkPage() {
   const [shows, setShows] = useState<Show[]>([]);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [loadError, setLoadError] = useState(false);
 
   // ── Fetch data ──────────────────────────────────────────────────────────────
 
   useEffect(() => {
-    if (!slug) return;
+    if (!handle) return;
+    const canonicalHandle = handle;
 
     async function load() {
       setLoading(true);
+      setNotFound(false);
+      setLoadError(false);
 
       const { data: profileData, error } = await supabase
         .from("profiles")
         .select("*")
-        .eq("slug", slug)
+        .eq("handle", canonicalHandle)
         .maybeSingle();
 
-      if (error || !profileData) {
+      if (error) {
+        console.error("Failed to load public EPK", error);
+        setLoadError(true);
+        setLoading(false);
+        return;
+      }
+
+      if (!profileData) {
         setNotFound(true);
         setLoading(false);
         return;
@@ -104,6 +122,14 @@ export function EpkPage() {
           .order("date"),
       ]);
 
+      const relatedError = epkRes.error ?? tracksRes.error ?? showsRes.error;
+      if (relatedError) {
+        console.error("Failed to load public EPK content", relatedError);
+        setLoadError(true);
+        setLoading(false);
+        return;
+      }
+
       setEpk(epkRes.data);
       setTracks(tracksRes.data ?? []);
       setShows(showsRes.data ?? []);
@@ -111,11 +137,11 @@ export function EpkPage() {
     }
 
     load();
-  }, [slug]);
+  }, [handle]);
 
   // ── States ──────────────────────────────────────────────────────────────────
 
-  if (loading) {
+  if (loading && handle) {
     return (
       <div className="min-h-dvh bg-black flex items-center justify-center">
         <div className="w-7 h-7 border-2 border-accent border-t-transparent rounded-full animate-spin" />
@@ -123,7 +149,23 @@ export function EpkPage() {
     );
   }
 
-  if (notFound || !profile) {
+  if (loadError) {
+    return (
+      <div className="min-h-dvh bg-black flex flex-col items-center justify-center gap-3 px-6">
+        <p className="text-text-primary text-xl font-bold">
+          We couldn’t load this press kit
+        </p>
+        <button
+          onClick={() => window.location.reload()}
+          className="text-accent text-sm"
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
+
+  if (!handle || notFound || !profile) {
     return (
       <div className="min-h-dvh bg-black flex flex-col items-center justify-center gap-3 px-6">
         <p className="text-text-primary text-xl font-bold">

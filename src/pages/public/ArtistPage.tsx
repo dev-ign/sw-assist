@@ -12,6 +12,11 @@ import { supabase } from "../../lib/supabase";
 import { useColorExtractor } from "../../hooks/useColorExtractor";
 import { PLATFORM_LABELS, SOCIAL_PLATFORMS } from "../../lib/constants";
 import type { Profile, Link, PageSettings } from "../../types/database";
+import {
+  getArtistPagePath,
+  normalizePublicHandle,
+  validatePublicHandle,
+} from "../../lib/publicUrls";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -49,6 +54,10 @@ interface CreateVisitResult {
 }
 
 interface EventMetadata {
+  profile_id?: string;
+  handle?: string;
+  page_type?: "artist_page" | "epk";
+  canonical_path?: string;
   source_param?: VisitSource;
   has_streaming_links?: boolean;
   has_social_links?: boolean;
@@ -403,16 +412,20 @@ function resolveHeroCTA(
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export function ArtistPage() {
-  const { artistSlug, pageSlug } = useParams<{
-    artistSlug: string;
-    pageSlug: string;
-  }>();
-  const slug = artistSlug && pageSlug ? `${artistSlug}/${pageSlug}` : null;
+  const { handle: routeHandle } = useParams<{ handle: string }>();
+  const normalizedHandle = routeHandle
+    ? normalizePublicHandle(routeHandle)
+    : null;
+  const handleValidation = normalizedHandle
+    ? validatePublicHandle(normalizedHandle)
+    : null;
+  const handle = handleValidation?.valid ? handleValidation.handle : null;
 
   const [profile, setProfile] = useState<Profile | null>(null);
   const [links, setLinks] = useState<Link[]>([]);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [showMorePlatforms, setShowMorePlatforms] = useState(false);
   const [isReturning, setIsReturning] = useState(false);
   const visitIdRef = useRef<string | null>(null);
@@ -422,18 +435,28 @@ export function ArtistPage() {
   // ── Fetch profile + links ──────────────────────────────────────────────────
 
   useEffect(() => {
-    if (!slug) return;
+    if (!handle) return;
+    const canonicalHandle = handle;
 
     async function load() {
       setLoading(true);
+      setNotFound(false);
+      setLoadError(false);
 
       const { data: profileData, error } = await supabase
         .from("profiles")
         .select("*")
-        .eq("slug", slug)
+        .eq("handle", canonicalHandle)
         .maybeSingle();
 
-      if (error || !profileData) {
+      if (error) {
+        console.error("Failed to load public artist page", error);
+        setLoadError(true);
+        setLoading(false);
+        return;
+      }
+
+      if (!profileData) {
         setNotFound(true);
         setLoading(false);
         return;
@@ -441,12 +464,19 @@ export function ArtistPage() {
 
       setProfile(profileData);
 
-      const { data: linksData } = await supabase
+      const { data: linksData, error: linksError } = await supabase
         .from("links")
         .select("*")
         .eq("profile_id", profileData.id)
         .eq("is_visible", true)
         .order("display_order");
+
+      if (linksError) {
+        console.error("Failed to load public artist links", linksError);
+        setLoadError(true);
+        setLoading(false);
+        return;
+      }
 
       setLinks(linksData ?? []);
       setLoading(false);
@@ -462,6 +492,12 @@ export function ArtistPage() {
         if (!hasSentPageView(visit.visitId)) {
           markPageViewSent(visit.visitId);
           trackEvent(profileData.id, visit.visitId, "page_view", {
+            profile_id: profileData.id,
+            handle: profileData.handle ?? canonicalHandle,
+            page_type: "artist_page",
+            canonical_path: getArtistPagePath({
+              handle: profileData.handle ?? canonicalHandle,
+            }),
             source_param: readVisitSource(),
             has_streaming_links: (linksData ?? []).some(
               (l) => !SOCIAL_PLATFORMS.has(l.platform),
@@ -484,7 +520,7 @@ export function ArtistPage() {
     }
 
     load();
-  }, [slug]);
+  }, [handle]);
 
   // ── Gradient style ─────────────────────────────────────────────────────────
 
@@ -495,7 +531,7 @@ export function ArtistPage() {
 
   // ── States ─────────────────────────────────────────────────────────────────
 
-  if (loading) {
+  if (loading && handle) {
     return (
       <div style={gradientStyle} className="flex items-center justify-center">
         <div className="w-7 h-7 border-2 border-white/50 border-t-white rounded-full animate-spin" />
@@ -503,7 +539,23 @@ export function ArtistPage() {
     );
   }
 
-  if (notFound || !profile) {
+  if (loadError) {
+    return (
+      <div className="min-h-dvh bg-[var(--color-black)] flex flex-col items-center justify-center gap-3 px-6">
+        <p className="text-[var(--color-text-primary)] text-xl font-bold">
+          We couldn’t load this page
+        </p>
+        <button
+          onClick={() => window.location.reload()}
+          className="text-[var(--color-accent)] text-sm"
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
+
+  if (!handle || notFound || !profile) {
     return (
       <div className="min-h-dvh bg-[var(--color-black)] flex flex-col items-center justify-center gap-3 px-6">
         <p className="text-[var(--color-text-primary)] text-xl font-bold">
@@ -570,6 +622,12 @@ export function ArtistPage() {
     if (!visitId) return;
 
     const metadata: EventMetadata = {
+      profile_id: profile.id,
+      handle: profile.handle ?? handle ?? undefined,
+      page_type: "artist_page",
+      canonical_path: profile.handle
+        ? getArtistPagePath({ handle: profile.handle })
+        : undefined,
       source_param: sourceParam,
       ...options?.metadata,
     };

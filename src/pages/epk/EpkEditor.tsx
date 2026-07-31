@@ -15,6 +15,8 @@ import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
 import { Textarea } from "../../components/ui/Textarea";
 import type { Epk } from "../../types/database";
+import { getEpkUrl, validatePublicHandle } from "../../lib/publicUrls";
+import { PUBLIC_APP_ORIGIN } from "../../config/app";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -94,9 +96,13 @@ export function EpkEditor() {
 
   // ── Public EPK URL ──────────────────────────────────────────────────────────
 
-  const publicUrl = profile?.slug
-    ? `${window.location.origin}/${profile.slug}/epk`
-    : null;
+  const publicUrl =
+    profile?.handle && validatePublicHandle(profile.handle).valid
+      ? getEpkUrl(
+          { handle: profile.handle },
+          { origin: PUBLIC_APP_ORIGIN },
+        )
+      : null;
 
   // ── Load data ───────────────────────────────────────────────────────────────
 

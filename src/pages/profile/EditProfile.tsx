@@ -240,14 +240,10 @@ export function EditProfile() {
 
     if (!user) return;
     setSaving(true);
-
-    const slug = form.artist_name
-      .toLowerCase()
-      .replace(/\s+/g, "-")
-      .replace(/[^a-z0-9-]/g, "");
+    setErrors((current) => ({ ...current, save: "" }));
 
     // 1. Update profile
-    await supabase
+    const { error: profileError } = await supabase
       .from("profiles")
       .update({
         artist_name: form.artist_name,
@@ -256,18 +252,39 @@ export function EditProfile() {
         genre: form.genre,
         location: form.location || null,
         profile_photo_url: form.profile_photo_url || null,
-        slug,
         goals: form.goals,
         updated_at: new Date().toISOString(),
       })
       .eq("id", user.id);
 
+    if (profileError) {
+      console.error("Failed to update artist profile", profileError);
+      setErrors((current) => ({
+        ...current,
+        save: "We couldn’t save your profile. Please try again.",
+      }));
+      setSaving(false);
+      return;
+    }
+
     // 2. Replace all links — delete existing, re-insert current
-    await supabase.from("links").delete().eq("profile_id", user.id);
+    const { error: deleteError } = await supabase
+      .from("links")
+      .delete()
+      .eq("profile_id", user.id);
+    if (deleteError) {
+      console.error("Failed to replace profile links", deleteError);
+      setErrors((current) => ({
+        ...current,
+        save: "We couldn’t save your links. Please try again.",
+      }));
+      setSaving(false);
+      return;
+    }
 
     const validLinks = form.links.filter((l) => l.url.trim());
     if (validLinks.length > 0) {
-      await supabase.from("links").insert(
+      const { error: insertError } = await supabase.from("links").insert(
         validLinks.map((l, i) => ({
           profile_id: user.id,
           platform: l.platform,
@@ -277,6 +294,15 @@ export function EditProfile() {
           is_visible: true,
         })),
       );
+      if (insertError) {
+        console.error("Failed to insert profile links", insertError);
+        setErrors((current) => ({
+          ...current,
+          save: "We couldn’t save your links. Please try again.",
+        }));
+        setSaving(false);
+        return;
+      }
     }
 
     // 3. Refresh auth state so Dashboard reflects changes
@@ -345,6 +371,11 @@ export function EditProfile() {
       </div>
 
       <div className="px-5 pt-8 pb-24 max-w-lg mx-auto">
+        {errors.save && (
+          <p className="text-sm text-[var(--color-error)] text-center mb-5">
+            {errors.save}
+          </p>
+        )}
         {/* ── Profile photo ── */}
         <div className="flex flex-col items-center gap-3 mb-10">
           <button
