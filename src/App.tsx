@@ -11,6 +11,11 @@ import { EpkEditor } from "./pages/epk/EpkEditor";
 import { ArtistPage } from "./pages/public/ArtistPage";
 import { EpkPage } from "./pages/public/EpkPage";
 import { Analytics } from "./pages/analytics/Analytics";
+import { LegacyPublicRedirect } from "./components/routing/LegacyPublicRedirect";
+import {
+  PUBLIC_ARTIST_ROUTE_PATTERN,
+  PUBLIC_EPK_ROUTE_PATTERN,
+} from "./lib/publicUrls";
 
 function Spinner() {
   return (
@@ -72,11 +77,19 @@ function AppRoutes() {
         <Route path="/profile/edit" element={<EditProfile />} />
       </Route>
 
-      {/* ── Public EPK page (must come before /:artistSlug/:pageSlug) ── */}
-      <Route path="/:artistSlug/:pageSlug/epk" element={<EpkPage />} />
+      {/* Canonical public routes: specific EPK route must come first. */}
+      <Route path={PUBLIC_EPK_ROUTE_PATTERN} element={<EpkPage />} />
+      <Route path={PUBLIC_ARTIST_ROUTE_PATTERN} element={<ArtistPage />} />
 
-      {/* ── Public artist page (no auth) ── */}
-      <Route path="/:artistSlug/:pageSlug" element={<ArtistPage />} />
+      {/* Temporary compatibility for previously shared two-part URLs. */}
+      <Route
+        path="/:legacyArtistSlug/:legacyPageSlug/epk"
+        element={<LegacyPublicRedirect pageType="epk" />}
+      />
+      <Route
+        path="/:legacyArtistSlug/:legacyPageSlug"
+        element={<LegacyPublicRedirect pageType="artist_page" />}
+      />
 
       {/* ── Root redirect ── */}
       <Route

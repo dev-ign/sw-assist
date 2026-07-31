@@ -1,0 +1,98 @@
+Canonical public handle deployment
+==================================
+
+Deploy the database migration before the frontend because the new frontend reads
+profiles.handle. The legacy slug column remains available for rollback and
+temporary redirects.
+
+Pre-deployment inspection
+-------------------------
+
+Run these queries against the hosted database and save the results so the actual
+old-to-new URL mapping can be reviewed:
+
+    select id, artist_name, slug, handle, created_at
+    from public.profiles
+    order by created_at asc;
+
+    select
+      id,
+      artist_name,
+      slug,
+      regexp_replace(coalesce(slug, ''), '^.*/', '') as legacy_last_segment
+    from public.profiles
+    order by created_at asc;
+
+    select schemaname, tablename, policyname, permissive, roles, cmd, qual, with_check
+    from pg_policies
+    where schemaname = 'public' and tablename = 'profiles'
+    order by policyname;
+
+The repository policies establish profiles.id = auth.uid() as the ownership
+model. The migration preserves owner-only updates, adds an explicit WITH CHECK,
+and adds public reads for profiles with a canonical handle. It does not add or use
+a service-role credential in the frontend.
+
+CLI deployment
+--------------
+
+    npx supabase@latest --version
+    npx supabase@latest login
+    npx supabase@latest link --project-ref YOUR_PROJECT_REF
+    npx supabase@latest migration list
+
+If this repository is being connected to an existing remote database for the
+first time and Dashboard changes are not represented locally, run and review:
+
+    npx supabase@latest db pull
+
+The migration is already present at
+supabase/migrations/20260727000000_add_profile_handle.sql; do not create a second
+migration for the same change. With Docker available, validate locally:
+
+    npx supabase@latest start
+    npx supabase@latest db reset
+
+Then inspect and deploy:
+
+    npx supabase@latest db push --dry-run
+    npx supabase@latest db push
+    npx supabase@latest migration list
+
+Generate hosted database types after the migration:
+
+    npx supabase@latest gen types typescript \
+      --project-id YOUR_PROJECT_REF \
+      --schema public \
+      > src/types/database.generated.ts
+
+The app currently uses the maintained Database map in src/types/database.ts.
+Replace that map with the generated type after reviewing the generated diff.
+
+Hosted verification
+-------------------
+
+    select id, artist_name, slug, handle
+    from public.profiles
+    order by created_at asc;
+
+    select count(*) as missing_handle_count
+    from public.profiles
+    where handle is null or btrim(handle) = '';
+
+    select handle, count(*)
+    from public.profiles
+    group by handle
+    having count(*) > 1;
+
+    select indexname, indexdef
+    from pg_indexes
+    where schemaname = 'public' and tablename = 'profiles';
+
+Expected results are zero missing handles, no duplicate rows, and a
+profiles_handle_unique index. Then deploy the frontend and verify /:handle,
+/:handle/epk, protected application routes, and representative legacy links.
+
+If CLI deployment is unavailable, the reviewed migration may be run in the
+Supabase SQL Editor. Reconcile migration history immediately afterward so the
+production schema does not become an undocumented source of truth.

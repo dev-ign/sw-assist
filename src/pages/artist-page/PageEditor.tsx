@@ -25,7 +25,14 @@ import {
   PLATFORM_PRESETS,
   SOCIAL_PLATFORMS,
 } from "../../lib/constants";
-import { toBaseSlug, slugToTitle } from "../../lib/utils";
+import { slugToTitle } from "../../lib/utils";
+import {
+  getArtistPagePath,
+  getArtistPageUrl,
+  normalizePublicHandle,
+  validatePublicHandle,
+} from "../../lib/publicUrls";
+import { PUBLIC_APP_ORIGIN } from "../../config/app";
 import type { PageSettings } from "../../types/database";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -138,8 +145,9 @@ export function PageEditor() {
 
   const [links, setLinks] = useState<LinkRow[]>([]);
   const [linksLoading, setLinksLoading] = useState(true);
-  const [slug, setSlug] = useState("");
-  const [slugError, setSlugError] = useState("");
+  const [handle, setHandle] = useState("");
+  const [handleError, setHandleError] = useState("");
+  const [saveError, setSaveError] = useState("");
 
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -172,10 +180,7 @@ export function PageEditor() {
     if (!user) return;
     setBannerUrl(profile?.banner_photo_url ?? null);
     setPageSettings((profile?.page_settings as PageSettings) ?? {});
-    // Slug is stored as "{artistSlug}/{customSlug}" — only expose the custom part
-    const fullSlug = profile?.slug ?? "";
-    const slashIdx = fullSlug.indexOf("/");
-    setSlug(slashIdx >= 0 ? fullSlug.slice(slashIdx + 1) : "");
+    setHandle(profile?.handle ?? "");
   }, [user, profile]);
 
   useEffect(() => {
@@ -430,68 +435,78 @@ export function PageEditor() {
   async function handleSave() {
     if (!user) return;
     setSaving(true);
-    setSlugError("");
+    setHandleError("");
+    setSaveError("");
 
-    // Validate + save slug if it changed
-    // Slug is stored as "{artistSlug}/{customSlug}" — build the full path
-    const artistSlugPrefix = toBaseSlug(profile?.artist_name ?? "");
-    const cleanCustomSlug = toBaseSlug(slug);
-    const fullSlug = cleanCustomSlug
-      ? `${artistSlugPrefix}/${cleanCustomSlug}`
-      : "";
-    const currentFullSlug = profile?.slug ?? "";
+    const normalizedHandle = normalizePublicHandle(handle);
+    setHandle(normalizedHandle);
+    const validation = validatePublicHandle(normalizedHandle);
+    if (!validation.valid) {
+      setHandleError(validation.message);
+      setSaving(false);
+      return;
+    }
 
-    if (fullSlug !== currentFullSlug) {
-      let slugToSave = fullSlug;
+    if (validation.handle !== profile?.handle) {
+      const { data: existing, error: availabilityError } = await supabase
+        .from("profiles")
+        .select("id")
+        .eq("handle", validation.handle)
+        .neq("id", user.id)
+        .maybeSingle();
 
-      if (fullSlug) {
-        // Check uniqueness of the combined path
-        const { data: existing } = await supabase
-          .from("profiles")
-          .select("id")
-          .eq("slug", fullSlug)
-          .neq("id", user.id)
-          .maybeSingle();
-
-        if (existing) {
-          let suffix = 2;
-          let candidate = `${artistSlugPrefix}/${cleanCustomSlug}-${suffix}`;
-          while (true) {
-            const { data: e } = await supabase
-              .from("profiles")
-              .select("id")
-              .eq("slug", candidate)
-              .neq("id", user.id)
-              .maybeSingle();
-            if (!e) break;
-            suffix++;
-            candidate = `${artistSlugPrefix}/${cleanCustomSlug}-${suffix}`;
-          }
-          const newCustomSlug = `${cleanCustomSlug}-${suffix}`;
-          setSlugError(
-            `That URL is taken — we suggest /${artistSlugPrefix}/${newCustomSlug}`,
-          );
-          setSlug(newCustomSlug);
-          slugToSave = candidate;
-        }
+      if (availabilityError) {
+        console.error("Failed to check public handle availability", availabilityError);
+        setHandleError("We couldn’t check that public URL. Please try again.");
+        setSaving(false);
+        return;
+      }
+      if (existing) {
+        setHandleError("That public URL is already taken. Choose another handle.");
+        setSaving(false);
+        return;
       }
 
-      await supabase
-        .from("profiles")
-        .update({ slug: slugToSave, page_settings: pageSettings })
-        .eq("id", user.id);
-      await refreshProfile();
-    } else {
-      // Slug didn't change — still save page_settings if it was modified
-      await supabase
-        .from("profiles")
-        .update({ page_settings: pageSettings })
-        .eq("id", user.id);
-      await refreshProfile();
+      const { error: claimError } = await supabase.rpc("claim_profile_handle", {
+        requested_handle: validation.handle,
+        allow_suffix: false,
+      });
+      if (claimError) {
+        if (claimError.code === "23505") {
+          setHandleError("That public URL is already taken. Choose another handle.");
+        } else if (claimError.code === "22023") {
+          setHandleError("That public handle is invalid or reserved.");
+        } else {
+          console.error("Failed to update public handle", claimError);
+          setHandleError("We couldn’t update your public URL. Please try again.");
+        }
+        setSaving(false);
+        return;
+      }
+    }
+
+    const { error: profileError } = await supabase
+      .from("profiles")
+      .update({ page_settings: pageSettings })
+      .eq("id", user.id);
+    if (profileError) {
+      console.error("Failed to save page settings", profileError);
+      setSaveError("We couldn’t save your page settings. Please try again.");
+      setSaving(false);
+      return;
     }
 
     // Delete + re-insert (established pattern in this codebase)
-    await supabase.from("links").delete().eq("profile_id", user.id);
+    const { error: deleteError } = await supabase
+      .from("links")
+      .delete()
+      .eq("profile_id", user.id);
+    if (deleteError) {
+      console.error("Failed to replace public links", deleteError);
+      setSaveError("We couldn’t save your links. Please try again.");
+      setSaving(false);
+      return;
+    }
 
     const toInsert = links
       .filter((l) => l.url.trim())
@@ -505,9 +520,16 @@ export function PageEditor() {
       }));
 
     if (toInsert.length > 0) {
-      await supabase.from("links").insert(toInsert);
+      const { error: insertError } = await supabase.from("links").insert(toInsert);
+      if (insertError) {
+        console.error("Failed to insert public links", insertError);
+        setSaveError("We couldn’t save your links. Please try again.");
+        setSaving(false);
+        return;
+      }
     }
 
+    await refreshProfile();
     setSaving(false);
     setSaved(true);
     setTimeout(() => setSaved(false), 2500);
@@ -521,16 +543,16 @@ export function PageEditor() {
       <div className="sticky top-0 z-10 bg-black/90 backdrop-blur-md border-b border-border px-4 py-3 flex items-center justify-between gap-4">
         <div className="min-w-0">
           <p className="text-sm font-semibold text-text-primary truncate leading-tight">
-            {slug ? slugToTitle(slug) : "Your Page"}
+            {handle ? slugToTitle(handle) : "Your Page"}
           </p>
           <p className="text-[11px] text-text-muted leading-tight">
             Page Editor
           </p>
         </div>
         <div className="flex items-center gap-3 shrink-0">
-          {profile?.slug && slug && (
+          {profile?.handle && validatePublicHandle(profile.handle).valid && (
             <a
-              href={`/${toBaseSlug(profile.artist_name ?? "")}/${slug}`}
+              href={getArtistPagePath({ handle: profile.handle })}
               target="_blank"
               rel="noopener noreferrer"
               className="flex items-center gap-1 text-xs text-text-muted hover:text-text-primary transition-colors"
@@ -602,25 +624,30 @@ export function PageEditor() {
         <SectionLabel>Page URL</SectionLabel>
         <div className="flex items-center rounded-xl border border-border bg-surface overflow-hidden">
           <span className="px-3 py-3 text-xs text-text-muted border-r border-border whitespace-nowrap select-none">
-            {toBaseSlug(profile?.artist_name ?? "")}/
+            {PUBLIC_APP_ORIGIN.replace(/^https?:\/\//, "")}/
           </span>
           <input
-            value={slug}
+            value={handle}
             onChange={(e) => {
-              setSlug(toBaseSlug(e.target.value));
-              setSlugError("");
+              setHandle(normalizePublicHandle(e.target.value));
+              setHandleError("");
+              setSaveError("");
               setSaved(false);
             }}
-            placeholder="custom-link"
+            placeholder="your-handle"
             className="flex-1 bg-transparent px-3 py-3 text-sm text-text-primary outline-none"
           />
         </div>
-        {slugError && <p className="text-xs text-error mt-1.5">{slugError}</p>}
-        {slug && !slugError && (
+        {handleError && <p className="text-xs text-error mt-1.5">{handleError}</p>}
+        {handle && !handleError && validatePublicHandle(handle).valid && (
           <p className="text-xs text-text-muted mt-1.5">
-            smallworldassist.com/{toBaseSlug(profile?.artist_name ?? "")}/{slug}
+            {getArtistPageUrl({ handle }, { origin: PUBLIC_APP_ORIGIN })}
           </p>
         )}
+        <p className="text-xs text-text-muted mt-1.5">
+          This is your permanent public artist link. Changing your artist name will not change this URL.
+        </p>
+        {saveError && <p className="text-xs text-error mt-2">{saveError}</p>}
 
         <Divider />
 
