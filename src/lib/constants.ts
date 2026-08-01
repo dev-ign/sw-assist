@@ -83,6 +83,14 @@ export const RELEASE_TIMELINES = [
   { value: "no_release", label: "No release planned" },
 ];
 
+export const RELEASE_TYPES = [
+  { value: "single", label: "Single" },
+  { value: "ep", label: "EP" },
+  { value: "album", label: "Album" },
+  { value: "mixtape", label: "Mixtape" },
+  { value: "other", label: "Other" },
+] as const;
+
 // Odesli (song.link) API platform key → our platform value + display label
 export const ODESLI_PLATFORM_MAP: Record<
   string,
@@ -91,7 +99,8 @@ export const ODESLI_PLATFORM_MAP: Record<
   spotify: { platform: "spotify", label: "Spotify" },
   appleMusic: { platform: "apple_music", label: "Apple Music" },
   youtube: { platform: "youtube", label: "YouTube" },
-  youtubeMusic: { platform: "youtube_music", label: "YouTube Music" },
+  // The remote platform_name enum stores both YouTube variants as "youtube".
+  youtubeMusic: { platform: "youtube", label: "YouTube Music" },
   soundcloud: { platform: "soundcloud", label: "SoundCloud" },
   tidal: { platform: "custom", label: "Tidal" },
   deezer: { platform: "custom", label: "Deezer" },
@@ -120,4 +129,9 @@ export const PLATFORM_LABELS: Record<string, string> = {
   facebook: "Facebook",
   website: "Website",
   custom: "Link",
+  tidal: "Tidal",
+  deezer: "Deezer",
+  amazon_music: "Amazon Music",
+  pandora: "Pandora",
+  audiomack: "Audiomack",
 };

@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   ExternalLink,
   Camera,
-  Search,
   Plus,
   Eye,
   EyeOff,
@@ -17,13 +16,13 @@ import {
 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../hooks/useAuth";
+import { useColorExtractor } from "../../hooks/useColorExtractor";
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
 import {
-  ODESLI_PLATFORM_MAP,
   PLATFORM_LABELS,
   PLATFORM_PRESETS,
-  SOCIAL_PLATFORMS,
+  RELEASE_TYPES,
 } from "../../lib/constants";
 import { slugToTitle } from "../../lib/utils";
 import {
@@ -33,7 +32,31 @@ import {
   validatePublicHandle,
 } from "../../lib/publicUrls";
 import { PUBLIC_APP_ORIGIN } from "../../config/app";
-import type { PageSettings } from "../../types/database";
+import type { PageSettings, ReleaseType } from "../../types/database";
+import type { AudioPreviewEditorHandle } from "../../lib/audio/audioPreview.types";
+import {
+  createPreviewStoragePath,
+  getOwnedPreviewPath,
+  removePreviewClip,
+  uploadPreviewClip,
+} from "../../lib/audio/previewStorage";
+import {
+  PreviewAudioSaveError,
+  savePreviewAudio,
+} from "../../lib/audio/savePreviewAudio";
+import { isSafeExternalUrl, isSocialLink } from "../public/releasePage.utils";
+import {
+  mapOdesliResponseToReleaseMetadata,
+  shouldApplyDetectedValue,
+  type DetectedReleaseMetadata,
+  type FieldSource,
+} from "./songDetection";
+
+const AudioPreviewEditor = lazy(() =>
+  import("./audio-preview/AudioPreviewEditor").then((module) => ({
+    default: module.AudioPreviewEditor,
+  })),
+);
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -46,29 +69,13 @@ interface LinkRow {
   display_order: number;
 }
 
-interface OdesliEntity {
-  title?: string;
-  artistName?: string;
-  thumbnailUrl?: string;
-}
-
-interface OdesliResult {
-  entityInfo: OdesliEntity;
-  detectedLinks: Array<{
-    odesliKey: string;
-    platform: string;
-    label: string;
-    url: string;
-  }>;
-}
-
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function SectionLabel({ children }: { children: React.ReactNode }) {
   return (
-    <p className="text-[10px] font-semibold tracking-[0.2em] uppercase text-text-muted mb-4">
+    <h2 className="text-[10px] font-semibold tracking-[0.2em] uppercase text-text-muted mb-4">
       {children}
-    </p>
+    </h2>
   );
 }
 
@@ -138,6 +145,18 @@ function PlatformIcon({ platform }: { platform: string }) {
 export function PageEditor() {
   const { user, profile, refreshProfile } = useAuth();
   const bannerRef = useRef<HTMLInputElement>(null);
+  const audioPreviewRef = useRef<AudioPreviewEditorHandle>(null);
+  const initializedProfileId = useRef<string | null>(null);
+  const lastDetectedEntityId = useRef<string | null>(null);
+  const fieldSources = useRef<Record<
+    "releaseTitle" | "releaseType" | "releaseDate" | "coverArtUrl",
+    FieldSource
+  >>({
+    releaseTitle: "initial",
+    releaseType: "initial",
+    releaseDate: "initial",
+    coverArtUrl: "initial",
+  });
 
   const [bannerUrl, setBannerUrl] = useState<string | null>(null);
   const [bannerUploading, setBannerUploading] = useState(false);
@@ -148,9 +167,16 @@ export function PageEditor() {
   const [handle, setHandle] = useState("");
   const [handleError, setHandleError] = useState("");
   const [saveError, setSaveError] = useState("");
+  const [releaseTitle, setReleaseTitle] = useState("");
+  const [releaseType, setReleaseType] = useState<ReleaseType | "">("");
+  const [releaseDate, setReleaseDate] = useState("");
+  const [isLatestRelease, setIsLatestRelease] = useState(false);
+  const [releaseError, setReleaseError] = useState("");
 
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const { colors: editorColors } = useColorExtractor(bannerUrl);
+  const markAudioDirty = useCallback(() => setSaved(false), []);
 
   // Funnel settings
   const [pageSettings, setPageSettings] = useState<PageSettings>({});
@@ -168,19 +194,26 @@ export function PageEditor() {
   // Odesli smart detector
   const [detectUrl, setDetectUrl] = useState("");
   const [detecting, setDetecting] = useState(false);
-  const [detectError, setDetectError] = useState("");
-  const [odesliResult, setOdesliResult] = useState<OdesliResult | null>(null);
-  const [selectedOdesliKeys, setSelectedOdesliKeys] = useState<Set<string>>(
-    new Set(),
-  );
+  const [detectedRelease, setDetectedRelease] = useState<DetectedReleaseMetadata | null>(null);
+  const [detectionStatus, setDetectionStatus] = useState<{
+    tone: "success" | "partial" | "error";
+    title: string;
+    message: string;
+  } | null>(null);
 
   // ── Load existing data ─────────────────────────────────────────────────────
 
   useEffect(() => {
     if (!user) return;
+    if (initializedProfileId.current === user.id) return;
+    initializedProfileId.current = user.id;
     setBannerUrl(profile?.banner_photo_url ?? null);
     setPageSettings((profile?.page_settings as PageSettings) ?? {});
     setHandle(profile?.handle ?? "");
+    setReleaseTitle(profile?.release_title ?? "");
+    setReleaseType(profile?.release_type ?? "");
+    setReleaseDate(profile?.release_date ?? "");
+    setIsLatestRelease(profile?.is_latest_release ?? false);
   }, [user, profile]);
 
   useEffect(() => {
@@ -213,6 +246,7 @@ export function PageEditor() {
     if (!file || !user) return;
 
     setBannerUploading(true);
+    fieldSources.current.coverArtUrl = "manual";
     const ext = file.name.split(".").pop();
     const path = `${user.id}/banner.${ext}`;
 
@@ -274,6 +308,7 @@ export function PageEditor() {
         .eq("id", user.id);
 
       setBannerUrl(publicUrl);
+      fieldSources.current.coverArtUrl = "detected";
       await refreshProfile();
     } catch {
       // Silently fall back — user can still upload manually
@@ -287,87 +322,113 @@ export function PageEditor() {
   async function handleDetect() {
     if (!detectUrl.trim()) return;
     setDetecting(true);
-    setDetectError("");
-    setOdesliResult(null);
-    setSelectedOdesliKeys(new Set());
+    setDetectionStatus(null);
 
     try {
+      if (!isSafeExternalUrl(detectUrl.trim())) {
+        throw new Error("Use a valid HTTPS Spotify or Apple Music URL.");
+      }
       const res = await fetch(
         `https://api.song.link/v1-alpha.1/links?url=${encodeURIComponent(detectUrl.trim())}&userCountry=US`,
       );
       if (!res.ok)
         throw new Error("Could not find this link. Try a direct track URL.");
-      const json = await res.json();
-
-      // Extract entity info from first entity
-      const entityId = json.entityUniqueId as string | undefined;
-      const entity: OdesliEntity = entityId
-        ? (json.entitiesByUniqueId?.[entityId] ?? {})
-        : {};
-
-      // Build detected links — only platforms we know about
-      const existingPlatforms = new Set(links.map((l) => l.platform));
-      const addedPlatforms = new Set<string>(); // deduplicate within this result set
-      const detectedLinks: OdesliResult["detectedLinks"] = [];
-
-      for (const [key, mapping] of Object.entries(ODESLI_PLATFORM_MAP)) {
-        const entry = json.linksByPlatform?.[key];
-        if (!entry?.url) continue;
-        // Skip if user already has this platform linked or we already added it this round
-        if (existingPlatforms.has(mapping.platform)) continue;
-        if (addedPlatforms.has(mapping.platform)) continue;
-        addedPlatforms.add(mapping.platform);
-        detectedLinks.push({
-          odesliKey: key,
-          platform: mapping.platform,
-          label: mapping.label,
-          url: entry.url as string,
-        });
+      const metadata = mapOdesliResponseToReleaseMetadata(await res.json());
+      if (!metadata.title && metadata.links.length === 0) {
+        throw new Error("We couldn’t detect this release. Check the URL and try again.");
       }
 
-      if (detectedLinks.length === 0) {
-        setDetectError(
-          "No new platforms found — you may already have these links added.",
-        );
-      } else {
-        // Pre-select all detected
-        setSelectedOdesliKeys(new Set(detectedLinks.map((l) => l.odesliKey)));
-        setOdesliResult({ entityInfo: entity, detectedLinks });
-      }
-    } catch (err) {
-      setDetectError(
-        err instanceof Error ? err.message : "Something went wrong.",
+      const titleChanged = Boolean(
+        metadata.title && releaseTitle.trim() &&
+        metadata.title.toLowerCase() !== releaseTitle.trim().toLowerCase(),
       );
+      const entityChanged = Boolean(
+        lastDetectedEntityId.current && metadata.entityId &&
+        lastDetectedEntityId.current !== metadata.entityId,
+      );
+      const replaceExistingRelease = (titleChanged || entityChanged) && links.some(
+        (link) => !isSocialLink(link),
+      );
+
+      if (replaceExistingRelease && !window.confirm(
+        "This looks like a different release. Replace the current streaming links while keeping social links?",
+      )) {
+        setDetectedRelease(metadata);
+        setDetectionStatus({
+          tone: "partial",
+          title: "Release detected",
+          message: "No editor fields or links were replaced.",
+        });
+        return;
+      }
+
+      if (metadata.title && shouldApplyDetectedValue(releaseTitle, fieldSources.current.releaseTitle)) {
+        setReleaseTitle(metadata.title);
+        fieldSources.current.releaseTitle = "detected";
+      }
+      if (metadata.releaseType && shouldApplyDetectedValue(releaseType, fieldSources.current.releaseType)) {
+        setReleaseType(metadata.releaseType);
+        fieldSources.current.releaseType = "detected";
+      }
+      if (metadata.releaseDate && shouldApplyDetectedValue(releaseDate, fieldSources.current.releaseDate)) {
+        setReleaseDate(metadata.releaseDate);
+        fieldSources.current.releaseDate = "detected";
+      }
+      if (metadata.previewAudioUrl) {
+        audioPreviewRef.current?.loadDetectedPreview(metadata.previewAudioUrl);
+      }
+
+      const existingByKey = new Map(
+        links.map((link) => [`${link.platform}:${link.label.toLowerCase()}`, link]),
+      );
+      const detectedLinks: LinkRow[] = metadata.links.map((link, index) => {
+        const existing = existingByKey.get(`${link.platform}:${link.label.toLowerCase()}`);
+        return existing ?? {
+          platform: link.platform,
+          label: link.label,
+          url: link.url,
+          is_visible: true,
+          display_order: index,
+        };
+      });
+      const nextLinks = replaceExistingRelease
+        ? [...links.filter(isSocialLink), ...detectedLinks]
+        : [
+            ...links,
+            ...detectedLinks.filter((detected) =>
+              !links.some((link) =>
+                link.platform === detected.platform &&
+                link.label.toLowerCase() === detected.label.toLowerCase(),
+              ),
+            ),
+          ];
+      setLinks(nextLinks.map((link, index) => ({ ...link, display_order: index })));
+
+      if (
+        metadata.artworkUrl &&
+        (!bannerUrl || fieldSources.current.coverArtUrl === "detected")
+      ) {
+        await setCoverArtFromUrl(metadata.artworkUrl);
+      }
+
+      lastDetectedEntityId.current = metadata.entityId;
+      setDetectedRelease(metadata);
+      setSaved(false);
+      const unavailable = [
+        !metadata.releaseDate && "release date",
+        !metadata.previewAudioUrl && "playable audio preview",
+      ].filter(Boolean).join(" and ");
+      setDetectionStatus({
+        tone: unavailable ? "partial" : "success",
+        title: "Release detected",
+        message: `${metadata.title ?? "Release"} · ${metadata.links.length} platform link${metadata.links.length === 1 ? "" : "s"} found.${unavailable ? ` This provider did not return a ${unavailable}.` : ""}`,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "We couldn’t detect this release. Check the URL and try again.";
+      setDetectionStatus({ tone: "error", title: "Detection failed", message });
     } finally {
       setDetecting(false);
     }
-  }
-
-  function toggleOdesliKey(key: string) {
-    setSelectedOdesliKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }
-
-  function addDetectedLinks() {
-    if (!odesliResult) return;
-    const toAdd = odesliResult.detectedLinks
-      .filter((l) => selectedOdesliKeys.has(l.odesliKey))
-      .map((l, i) => ({
-        platform: l.platform,
-        label: l.label,
-        url: l.url,
-        is_visible: true,
-        display_order: links.length + i,
-      }));
-    setLinks((prev) => [...prev, ...toAdd]);
-    setOdesliResult(null);
-    setDetectUrl("");
-    setSelectedOdesliKeys(new Set());
-    setSaved(false);
   }
 
   // ── Link management ────────────────────────────────────────────────────────
@@ -437,6 +498,30 @@ export function PageEditor() {
     setSaving(true);
     setHandleError("");
     setSaveError("");
+    setReleaseError("");
+
+    if (!releaseTitle.trim()) {
+      setReleaseError("Release title is required.");
+      setSaving(false);
+      return;
+    }
+    if (releaseTitle.trim().length > 160) {
+      setReleaseError("Release title must be 160 characters or fewer.");
+      setSaving(false);
+      return;
+    }
+    const audioValidationError = audioPreviewRef.current?.getValidationError();
+    if (audioValidationError) {
+      setReleaseError(audioValidationError);
+      setSaving(false);
+      return;
+    }
+    const unsafeLink = links.find((link) => link.url.trim() && !isSafeExternalUrl(link.url.trim()));
+    if (unsafeLink) {
+      setSaveError(`${platformLabel(unsafeLink.platform, unsafeLink.label)} must use a safe HTTPS URL.`);
+      setSaving(false);
+      return;
+    }
 
     const normalizedHandle = normalizePublicHandle(handle);
     setHandle(normalizedHandle);
@@ -485,13 +570,43 @@ export function PageEditor() {
       }
     }
 
-    const { error: profileError } = await supabase
-      .from("profiles")
-      .update({ page_settings: pageSettings })
-      .eq("id", user.id);
-    if (profileError) {
-      console.error("Failed to save page settings", profileError);
-      setSaveError("We couldn’t save your page settings. Please try again.");
+    const audioIntent = audioPreviewRef.current?.getSaveIntent();
+    if (audioIntent?.generatedClipBlob) audioPreviewRef.current?.setUploading(true);
+    let nextPreviewUrl: string | null;
+    try {
+      nextPreviewUrl = await savePreviewAudio({
+        intent: audioIntent,
+        fallbackRemoteUrl: profile?.preview_audio_url ?? null,
+        userId: user.id,
+        profileId: user.id,
+        createPath: createPreviewStoragePath,
+        upload: uploadPreviewClip,
+        remove: removePreviewClip,
+        updateProfile: async (previewUrl) => {
+          const { error } = await supabase
+            .from("profiles")
+            .update({
+              page_settings: pageSettings,
+              release_title: releaseTitle.trim() || null,
+              release_type: releaseType || null,
+              release_date: releaseDate || null,
+              is_latest_release: isLatestRelease,
+              preview_audio_url: previewUrl,
+            })
+            .eq("id", user.id);
+          if (error) throw error;
+        },
+      });
+    } catch (saveAudioError) {
+      console.error("Failed to persist page audio preview", saveAudioError);
+      audioPreviewRef.current?.setUploading(false);
+      setSaveError(
+        saveAudioError instanceof PreviewAudioSaveError && saveAudioError.stage === "upload"
+          ? "Your preview was created locally but could not be uploaded. Nothing was changed. Try saving again."
+          : audioIntent?.generatedClipBlob
+            ? "We couldn’t save your page settings. The new preview was not kept. Please try again."
+            : "We couldn’t save your page settings. Please try again.",
+      );
       setSaving(false);
       return;
     }
@@ -503,6 +618,7 @@ export function PageEditor() {
       .eq("profile_id", user.id);
     if (deleteError) {
       console.error("Failed to replace public links", deleteError);
+      audioPreviewRef.current?.setUploading(false);
       setSaveError("We couldn’t save your links. Please try again.");
       setSaving(false);
       return;
@@ -523,6 +639,7 @@ export function PageEditor() {
       const { error: insertError } = await supabase.from("links").insert(toInsert);
       if (insertError) {
         console.error("Failed to insert public links", insertError);
+        audioPreviewRef.current?.setUploading(false);
         setSaveError("We couldn’t save your links. Please try again.");
         setSaving(false);
         return;
@@ -530,6 +647,17 @@ export function PageEditor() {
     }
 
     await refreshProfile();
+    const previousPreviewPath = getOwnedPreviewPath(audioIntent?.existingRemoteUrl ?? null, user.id);
+    const shouldDeletePrevious = previousPreviewPath &&
+      (audioIntent?.removeExisting || nextPreviewUrl !== audioIntent?.existingRemoteUrl);
+    if (shouldDeletePrevious) {
+      try {
+        await removePreviewClip(previousPreviewPath);
+      } catch (cleanupError) {
+        console.error("Failed to remove replaced preview clip", cleanupError);
+      }
+    }
+    audioPreviewRef.current?.markSaved(nextPreviewUrl);
     setSaving(false);
     setSaved(true);
     setTimeout(() => setSaved(false), 2500);
@@ -571,7 +699,76 @@ export function PageEditor() {
         </div>
       </div>
 
+      {saveError && (
+        <div role="alert" className="mx-5 mt-4 rounded-xl border border-error/30 bg-error/10 px-4 py-3 text-sm text-error">
+          {saveError}
+        </div>
+      )}
+
       <div className="px-5 pt-5 pb-8 flex flex-col gap-0">
+        {/* ── Song Detection ── */}
+        <section aria-labelledby="song-detection-heading">
+          <h2 id="song-detection-heading" className="text-[10px] font-semibold tracking-[0.2em] uppercase text-text-muted mb-4">
+            Song Detection
+          </h2>
+          <p className="text-xs text-text-muted mb-4 -mt-2">
+            Paste a Spotify or Apple Music link to find the title, artwork, and supported platform links.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] gap-3 w-full">
+            <Input
+              aria-label="Spotify or Apple Music URL"
+              placeholder="https://open.spotify.com/track/…"
+              value={detectUrl}
+              onChange={(event) => {
+                setDetectUrl(event.target.value);
+                setDetectionStatus(null);
+              }}
+              onKeyDown={(event) => event.key === "Enter" && !detecting && handleDetect()}
+              className="w-full text-sm"
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={handleDetect}
+              loading={detecting}
+              disabled={!detectUrl.trim() || detecting}
+              className="min-h-12 w-full sm:w-auto sm:min-w-32"
+            >
+              {detecting ? "Detecting…" : "Detect Song"}
+            </Button>
+          </div>
+
+          {detectionStatus && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={[
+                "mt-4 rounded-xl border px-4 py-3",
+                detectionStatus.tone === "error"
+                  ? "border-error/30 bg-error/10"
+                  : detectionStatus.tone === "success"
+                    ? "border-success/30 bg-success/10"
+                    : "border-warning/30 bg-warning/10",
+              ].join(" ")}
+            >
+              <p className="text-sm font-semibold text-text-primary">{detectionStatus.title}</p>
+              <p className="mt-1 text-xs text-text-secondary">{detectionStatus.message}</p>
+              {detectedRelease?.artworkUrl && (
+                <button
+                  type="button"
+                  onClick={() => setCoverArtFromUrl(detectedRelease.artworkUrl!)}
+                  disabled={coverArtLoading}
+                  className="mt-2 text-xs font-medium text-accent disabled:opacity-50"
+                >
+                  {coverArtLoading ? "Setting artwork…" : "Use detected artwork"}
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+
+        <Divider />
+
         {/* ── Cover Art ── */}
         <SectionLabel>Cover Art</SectionLabel>
 
@@ -620,6 +817,80 @@ export function PageEditor() {
 
         <Divider />
 
+        {/* ── Release Details ── */}
+        <SectionLabel>Release Details</SectionLabel>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <Input
+              label="Release title"
+              required
+              maxLength={160}
+              value={releaseTitle}
+              onChange={(event) => {
+                setReleaseTitle(event.target.value);
+                fieldSources.current.releaseTitle = "manual";
+                setReleaseError("");
+                setSaved(false);
+              }}
+              placeholder="Fria"
+              error={releaseError.includes("title") ? releaseError : undefined}
+            />
+          </div>
+          <label className="flex flex-col gap-1.5 text-sm font-medium text-text-secondary">
+            Release type
+            <select
+              value={releaseType}
+              onChange={(event) => {
+                setReleaseType(event.target.value as ReleaseType | "");
+                fieldSources.current.releaseType = "manual";
+                setSaved(false);
+              }}
+              className="h-12 w-full rounded-xl bg-surface-raised border border-border px-4 text-text-primary outline-none focus:border-accent"
+            >
+              <option value="">Not specified</option>
+              {RELEASE_TYPES.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          </label>
+          <Input
+            label="Release date"
+            type="date"
+            value={releaseDate}
+            onChange={(event) => {
+              setReleaseDate(event.target.value);
+              fieldSources.current.releaseDate = "manual";
+              setSaved(false);
+            }}
+          />
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isLatestRelease}
+            onClick={() => {
+              setIsLatestRelease((value) => !value);
+              setSaved(false);
+            }}
+            className="sm:col-span-2 flex items-center justify-between px-3 py-3 rounded-xl bg-surface-raised text-sm"
+          >
+            <span className="text-text-secondary">Mark as latest release</span>
+            <span className={["w-9 h-5 rounded-full transition-colors relative shrink-0", isLatestRelease ? "bg-accent" : "bg-border"].join(" ")}>
+              <span className={["absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform", isLatestRelease ? "translate-x-4" : ""].join(" ")} />
+            </span>
+          </button>
+        </div>
+
+        <Suspense fallback={<div className="mt-6 rounded-xl bg-surface-raised p-5 text-sm text-text-muted">Loading audio preview editor…</div>}>
+          <AudioPreviewEditor
+            ref={audioPreviewRef}
+            existingPreviewUrl={profile?.preview_audio_url ?? null}
+            waveformAccent={editorColors.waveformAccent}
+            onDirty={markAudioDirty}
+          />
+        </Suspense>
+
+        <Divider />
+
         {/* ── Page URL ── */}
         <SectionLabel>Page URL</SectionLabel>
         <div className="flex items-center rounded-xl border border-border bg-surface overflow-hidden">
@@ -647,8 +918,6 @@ export function PageEditor() {
         <p className="text-xs text-text-muted mt-1.5">
           This is your permanent public artist link. Changing your artist name will not change this URL.
         </p>
-        {saveError && <p className="text-xs text-error mt-2">{saveError}</p>}
-
         <Divider />
 
         {/* ── Page Layout ── */}
@@ -712,6 +981,9 @@ export function PageEditor() {
           </div>
         </div>
 
+        <Divider />
+        <SectionLabel>Layout Options</SectionLabel>
+
         {(pageSettings.layout_mode ?? "classic") === "funnel" && (
           <div className="flex flex-col gap-5 mb-2">
             {/* Primary link selector */}
@@ -759,7 +1031,7 @@ export function PageEditor() {
                 )}
                 {links
                   .filter(
-                    (l) => l.is_visible && !SOCIAL_PLATFORMS.has(l.platform),
+                    (l) => l.is_visible && !isSocialLink(l),
                   )
                   .map((l) => (
                     <button
@@ -844,179 +1116,33 @@ export function PageEditor() {
               </span>
             </button>
 
-            {/* Return message toggle */}
-            <button
-              onClick={() => {
-                setPageSettings((prev) => ({
-                  ...prev,
-                  show_return_message: !(prev.show_return_message ?? true),
-                }));
-                setSaved(false);
-              }}
-              className="flex items-center justify-between px-3 py-2.5 rounded-lg bg-surface-raised text-xs"
-            >
-              <span className="text-text-secondary">
-                Show return visitor message
-              </span>
-              <span
-                className={[
-                  "w-9 h-5 rounded-full transition-colors relative shrink-0",
-                  (pageSettings.show_return_message ?? true)
-                    ? "bg-accent"
-                    : "bg-border",
-                ].join(" ")}
-              >
-                <span
-                  className={[
-                    "absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform",
-                    (pageSettings.show_return_message ?? true)
-                      ? "translate-x-4"
-                      : "",
-                  ].join(" ")}
-                />
-              </span>
-            </button>
           </div>
         )}
 
-        <Divider />
-
-        {/* ── Smart Link Detector ── */}
-        <SectionLabel>Detect Links</SectionLabel>
-        <p className="text-xs text-text-muted mb-4 -mt-2">
-          Paste a Spotify or Apple Music URL — we'll find the same song on every
-          platform.
-        </p>
-
-        <div className="flex gap-2">
-          <Input
-            placeholder="https://open.spotify.com/track/…"
-            value={detectUrl}
-            onChange={(e) => {
-              setDetectUrl(e.target.value);
-              setDetectError("");
-              setOdesliResult(null);
-            }}
-            onKeyDown={(e) => e.key === "Enter" && handleDetect()}
-            className="flex-1 text-sm"
-          />
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={handleDetect}
-            loading={detecting}
-            disabled={!detectUrl.trim() || detecting}
-            className="shrink-0"
-          >
-            <Search size={14} />
-          </Button>
-        </div>
-
-        {detectError && (
-          <p className="text-xs text-error mt-2">{detectError}</p>
-        )}
-
-        {odesliResult && (
-          <div className="mt-4 rounded-xl bg-surface border border-border p-4 flex flex-col gap-4">
-            {/* Entity info */}
-            {(odesliResult.entityInfo.title ||
-              odesliResult.entityInfo.thumbnailUrl) && (
-              <div className="flex items-center gap-3">
-                {odesliResult.entityInfo.thumbnailUrl && (
-                  <div className="relative shrink-0 group/thumb">
-                    <img
-                      src={odesliResult.entityInfo.thumbnailUrl}
-                      alt="Track thumbnail"
-                      className="w-14 h-14 rounded-xl object-cover"
-                    />
-                    {/* "Use as cover art" overlay */}
-                    <button
-                      onClick={() =>
-                        setCoverArtFromUrl(
-                          odesliResult.entityInfo.thumbnailUrl!,
-                        )
-                      }
-                      disabled={coverArtLoading}
-                      className="absolute inset-0 rounded-xl bg-black/60 flex items-center justify-center opacity-0 group-hover/thumb:opacity-100 transition-opacity"
-                      title="Use as cover art"
-                    >
-                      {coverArtLoading ? (
-                        <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      ) : (
-                        <Camera size={14} className="text-white" />
-                      )}
-                    </button>
-                  </div>
-                )}
-                <div className="flex-1 min-w-0">
-                  {odesliResult.entityInfo.title && (
-                    <p className="text-sm font-semibold text-text-primary leading-tight truncate">
-                      {odesliResult.entityInfo.title}
-                    </p>
-                  )}
-                  {odesliResult.entityInfo.artistName && (
-                    <p className="text-xs text-text-muted mt-0.5">
-                      {odesliResult.entityInfo.artistName}
-                    </p>
-                  )}
-                  {odesliResult.entityInfo.thumbnailUrl && (
-                    <button
-                      onClick={() =>
-                        setCoverArtFromUrl(
-                          odesliResult.entityInfo.thumbnailUrl!,
-                        )
-                      }
-                      disabled={coverArtLoading}
-                      className="mt-1.5 flex items-center gap-1 text-[10px] font-medium text-accent disabled:opacity-50"
-                    >
-                      {coverArtLoading ? (
-                        <div className="w-3 h-3 border border-current border-t-transparent rounded-full animate-spin" />
-                      ) : (
-                        <Camera size={11} />
-                      )}
-                      {coverArtLoading ? "Setting…" : "Use as cover art"}
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Platform chips */}
-            <div className="flex flex-wrap gap-2">
-              {odesliResult.detectedLinks.map((l) => {
-                const selected = selectedOdesliKeys.has(l.odesliKey);
-                return (
-                  <button
-                    key={l.odesliKey}
-                    onClick={() => toggleOdesliKey(l.odesliKey)}
-                    className={[
-                      "px-3 py-1.5 rounded-full text-xs font-medium border transition-all",
-                      selected
-                        ? "bg-accent border-accent text-white"
-                        : "bg-transparent border-border text-text-secondary",
-                    ].join(" ")}
-                  >
-                    {l.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <Button
-              size="sm"
-              onClick={addDetectedLinks}
-              disabled={selectedOdesliKeys.size === 0}
-              className="self-start"
-            >
-              <Plus size={14} />
-              Add {selectedOdesliKeys.size > 0
-                ? selectedOdesliKeys.size
-                : ""}{" "}
-              link
-              {selectedOdesliKeys.size !== 1 ? "s" : ""}
-            </Button>
-          </div>
-        )}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={pageSettings.show_return_message ?? true}
+          onClick={() => {
+            setPageSettings((prev) => ({
+              ...prev,
+              show_return_message: !(prev.show_return_message ?? true),
+            }));
+            setSaved(false);
+          }}
+          className="flex items-center justify-between px-3 py-2.5 rounded-lg bg-surface-raised text-xs"
+        >
+          <span className="text-text-secondary">Show return visitor message</span>
+          <span className={[
+            "w-9 h-5 rounded-full transition-colors relative shrink-0",
+            (pageSettings.show_return_message ?? true) ? "bg-accent" : "bg-border",
+          ].join(" ")}>
+            <span className={[
+              "absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform",
+              (pageSettings.show_return_message ?? true) ? "translate-x-4" : "",
+            ].join(" ")} />
+          </span>
+        </button>
 
         <Divider />
 

@@ -1,22 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import {
-  Instagram,
-  Twitter,
-  Facebook,
-  Youtube,
-  ExternalLink,
-  Music2,
-} from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useColorExtractor } from "../../hooks/useColorExtractor";
-import { PLATFORM_LABELS, SOCIAL_PLATFORMS } from "../../lib/constants";
+import { PLATFORM_LABELS } from "../../lib/constants";
 import type { Profile, Link, PageSettings } from "../../types/database";
 import {
   getArtistPagePath,
   normalizePublicHandle,
   validatePublicHandle,
 } from "../../lib/publicUrls";
+import { PublicReleasePage } from "./PublicReleasePage";
+import { getSocialLinks, getStreamingLinks, isSafeExternalUrl } from "./releasePage.utils";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -326,51 +320,9 @@ function linkLabel(link: Link): string {
 
 // ─── TikTok icon (not in lucide-react) ────────────────────────────────────────
 
-function TikTokIcon({ size = 18 }: { size?: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="currentColor"
-      aria-hidden="true"
-    >
-      <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-2.88 2.5 2.89 2.89 0 0 1-2.89-2.89 2.89 2.89 0 0 1 2.89-2.89c.28 0 .54.04.79.1V9.01a6.27 6.27 0 0 0-.79-.05 6.34 6.34 0 0 0-6.34 6.34 6.34 6.34 0 0 0 6.34 6.34 6.34 6.34 0 0 0 6.33-6.34v-7a8.16 8.16 0 0 0 4.84 1.56V6.42a4.85 4.85 0 0 1-1.07-.73z" />
-    </svg>
-  );
-}
-
 // ─── Social icon ──────────────────────────────────────────────────────────────
 
-function SocialIcon({ platform }: { platform: string }) {
-  switch (platform) {
-    case "instagram":
-      return <Instagram size={18} />;
-    case "tiktok":
-      return <TikTokIcon size={18} />;
-    case "twitter":
-      return <Twitter size={18} />;
-    case "facebook":
-      return <Facebook size={18} />;
-    case "youtube":
-      return <Youtube size={18} />;
-    default:
-      return <ExternalLink size={18} />;
-  }
-}
-
 // ─── Link button (streaming / music platforms) ────────────────────────────────
-
-function LinkButton({ link, onPress }: { link: Link; onPress: () => void }) {
-  return (
-    <button
-      onClick={onPress}
-      className="w-full cursor-pointer flex items-center justify-center gap-2 px-5 py-4 rounded-2xl bg-white/15 hover:bg-white/25 active:scale-[0.98] backdrop-blur-sm border border-white/20 text-white font-semibold text-sm transition-all duration-150"
-    >
-      {linkLabel(link)}
-    </button>
-  );
-}
 
 // ─── Funnel helpers ──────────────────────────────────────────────────────────
 
@@ -426,7 +378,6 @@ export function ArtistPage() {
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [loadError, setLoadError] = useState(false);
-  const [showMorePlatforms, setShowMorePlatforms] = useState(false);
   const [isReturning, setIsReturning] = useState(false);
   const visitIdRef = useRef<string | null>(null);
 
@@ -499,12 +450,8 @@ export function ArtistPage() {
               handle: profileData.handle ?? canonicalHandle,
             }),
             source_param: readVisitSource(),
-            has_streaming_links: (linksData ?? []).some(
-              (l) => !SOCIAL_PLATFORMS.has(l.platform),
-            ),
-            has_social_links: (linksData ?? []).some((l) =>
-              SOCIAL_PLATFORMS.has(l.platform),
-            ),
+            has_streaming_links: getStreamingLinks(linksData ?? []).length > 0,
+            has_social_links: getSocialLinks(linksData ?? []).length > 0,
             visible_link_count: (linksData ?? []).length,
           });
         }
@@ -525,9 +472,12 @@ export function ArtistPage() {
   // ── Gradient style ─────────────────────────────────────────────────────────
 
   const gradientStyle = {
-    background: `linear-gradient(160deg, ${colors[0]} 0%, ${colors[1]} 100%)`,
+    "--release-gradient-start": colors.start,
+    "--release-gradient-mid": colors.mid,
+    "--release-gradient-end": colors.end,
+    background: `linear-gradient(180deg, ${colors.start} 0%, ${colors.mid} 32%, #1c1c1c 60%, ${colors.end} 100%)`,
     minHeight: "100dvh",
-  } as React.CSSProperties;
+  } as React.CSSProperties & Record<`--${string}`, string>;
 
   // ── States ─────────────────────────────────────────────────────────────────
 
@@ -570,8 +520,8 @@ export function ArtistPage() {
 
   // ── Split links ────────────────────────────────────────────────────────────
 
-  const streamingLinks = links.filter((l) => !SOCIAL_PLATFORMS.has(l.platform));
-  const socialLinks = links.filter((l) => SOCIAL_PLATFORMS.has(l.platform));
+  const streamingLinks = getStreamingLinks(links);
+  const socialLinks = getSocialLinks(links);
   const preferredPlatform = readPreferredPlatform();
   const orderedStreamingLinks = reorderStreamingLinks(
     streamingLinks,
@@ -671,7 +621,9 @@ export function ArtistPage() {
     section: LinkSection,
     position: number,
     funnelMeta?: { is_primary: boolean; funnel_step: "listen" | "follow" },
+    openWindow = true,
   ) {
+    if (!isSafeExternalUrl(link.url)) return;
     if (section === "streaming") {
       savePlatformPreference(link);
     }
@@ -706,243 +658,55 @@ export function ArtistPage() {
       });
     }
 
-    window.open(link.url, "_blank", "noopener,noreferrer");
+    if (openWindow) window.open(link.url, "_blank", "noopener,noreferrer");
   }
 
-  // ── Shared sections ─────────────────────────────────────────────────────
+  function handlePreviewPlay() {
+    trackArtistPageEvent("preview_play", {
+      metadata: {
+        layout_mode: layoutMode,
+        ...(isFunnel ? { funnel_step: "listen" as const } : {}),
+      },
+    });
+  }
 
-  const bannerBg = profile.banner_photo_url && (
-    <div
-      className="absolute inset-0 rounded-3xl overflow-hidden"
-      style={{
-        WebkitMaskImage:
-          "linear-gradient(to bottom, black 0%, transparent 50%)",
-        maskImage: "linear-gradient(to bottom, black 0%, transparent 50%)",
-      }}
-    >
-      <img
-        src={profile.banner_photo_url}
-        alt=""
-        aria-hidden={true}
-        crossOrigin="anonymous"
-        className="absolute inset-0 w-full h-full object-cover scale-108 blur-xl"
-      />
-      <div className="absolute inset-0 bg-black/50" />
-    </div>
-  );
-
-  const coverArt = profile.banner_photo_url ? (
-    <img
-      src={profile.banner_photo_url}
-      alt={profile.artist_name ?? "Artist"}
-      crossOrigin="anonymous"
-      className="w-36 h-36 rounded-2xl object-cover shadow-2xl"
-    />
-  ) : (
-    <div className="w-36 h-36 rounded-2xl bg-white/10 shadow-2xl" />
-  );
-
-  const artistInfo = (
-    <div className="text-center flex flex-col gap-2">
-      <h1 className="text-3xl font-bold text-white leading-tight drop-shadow-sm">
-        {profile.artist_name}
-      </h1>
-      {profile.genre && profile.genre.length > 0 && (
-        <div className="flex flex-wrap justify-center gap-1.5">
-          {profile.genre.map((g) => (
-            <span
-              key={g}
-              className="px-2.5 py-0.5 rounded-full text-[10px] font-medium text-white/70 bg-white/10 border border-white/15"
-            >
-              {g}
-            </span>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-
-  const socialSection = socialLinks.length > 0 && (
-    <div className="w-full flex flex-col items-center gap-3">
-      {isFunnel && (
-        <p className="text-xs font-medium text-white/50 uppercase tracking-wider">
-          Follow along
-        </p>
-      )}
-      <div className="flex gap-3">
-        {socialLinks.map((link, index) => (
-          <button
-            key={link.id}
-            onClick={() =>
-              handleLinkPress(
-                link,
-                "social",
-                index,
-                isFunnel
-                  ? { is_primary: false, funnel_step: "follow" }
-                  : undefined,
-              )
-            }
-            aria-label={linkLabel(link)}
-            className="w-10 h-10 cursor-pointer rounded-full bg-white/15 hover:bg-white/25 active:scale-95 backdrop-blur-sm border border-white/20 flex items-center justify-center text-white transition-all duration-150"
-          >
-            <SocialIcon platform={link.platform} />
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-
-  const footer = (
-    <p className="text-[10px] text-white/30 mt-4 tracking-widest uppercase">
-      Small World Assist
-    </p>
-  );
-
-  // ── Render ─────────────────────────────────────────────────────────────────
+  const returnLink = preferredPlatform
+    ? streamingLinks.find((link) =>
+        preferredPlatform === "youtube"
+          ? link.platform === "youtube" || link.platform === "youtube_music"
+          : link.platform === preferredPlatform,
+      ) ?? null
+    : null;
 
   return (
-    <div style={gradientStyle}>
-      <div
-        className="min-h-dvh flex flex-col items-center px-6 py-16"
-        style={{
-          background:
-            "linear-gradient(to bottom, transparent 60%, rgba(0,0,0,.6) 100%)",
-        }}
-      >
-        <div className="w-full max-w-sm header relative">
-          {bannerBg}
-
-          <div className="relative flex flex-col items-center gap-6 px-5 pt-10 pb-8">
-            {coverArt}
-            {artistInfo}
-
-            {showReturnBanner && (
-              <div
-                className="flex items-center gap-2 px-4 py-2.5 rounded-full backdrop-blur-sm border border-white/15 text-xs text-white/70"
-                style={{ backgroundColor: `${colors[0]}25` }}
-              >
-                <Music2 size={11} className="opacity-60 shrink-0" />
-                <span>{returnMessage}</span>
-              </div>
-            )}
-
-            {isFunnel && funnelResolved ? (
-              <>
-                {/* ── Hero CTA ── */}
-                <div className="w-full flex flex-col items-center gap-3">
-                  <p className="text-xs font-medium text-white/50 uppercase tracking-wider">
-                    {heroLabel}
-                  </p>
-                  <button
-                    onClick={() =>
-                      handleLinkPress(funnelResolved.hero, "streaming", 0, {
-                        is_primary: true,
-                        funnel_step: "listen",
-                      })
-                    }
-                    className="w-full cursor-pointer flex items-center justify-center gap-2.5 px-6 py-5 rounded-2xl backdrop-blur-xl border border-white/20 text-white font-bold text-base transition-all duration-150 active:scale-[0.97]"
-                    style={{
-                      backgroundColor: `${colors[0]}cc`,
-                      boxShadow: `0 10px 40px -10px ${colors[0]}4d`,
-                    }}
-                  >
-                    {linkLabel(funnelResolved.hero)}
-                  </button>
-                </div>
-
-                {/* ── Secondary streaming links ── */}
-                {secondaryStreamingLinks.length > 0 && (
-                  <div className="w-full flex flex-col items-center gap-3">
-                    {secondaryCollapsed ? (
-                      <>
-                        <button
-                          onClick={() =>
-                            setShowMorePlatforms(!showMorePlatforms)
-                          }
-                          className="cursor-pointer text-xs text-white/50 hover:text-white/70 transition-colors"
-                        >
-                          {showMorePlatforms
-                            ? "Show less"
-                            : `Also available on (${secondaryStreamingLinks.length})`}
-                        </button>
-                        {showMorePlatforms && (
-                          <div className="flex flex-wrap justify-center gap-2">
-                            {secondaryStreamingLinks.map((link, index) => (
-                              <button
-                                key={link.id}
-                                onClick={() =>
-                                  handleLinkPress(
-                                    link,
-                                    "streaming",
-                                    index + 1,
-                                    {
-                                      is_primary: false,
-                                      funnel_step: "listen",
-                                    },
-                                  )
-                                }
-                                className="cursor-pointer flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-[0.97] backdrop-blur-sm border border-white/15 text-white/80 text-xs font-medium transition-all duration-150"
-                              >
-                                {linkLabel(link)}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </>
-                    ) : (
-                      <>
-                        <p className="text-xs font-medium text-white/40 uppercase tracking-wider">
-                          Also available on
-                        </p>
-                        <div className="flex flex-wrap justify-center gap-2">
-                          {secondaryStreamingLinks.map((link, index) => (
-                            <button
-                              key={link.id}
-                              onClick={() =>
-                                handleLinkPress(link, "streaming", index + 1, {
-                                  is_primary: false,
-                                  funnel_step: "listen",
-                                })
-                              }
-                              className="cursor-pointer flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-[0.97] backdrop-blur-sm border border-white/15 text-white/80 text-xs font-medium transition-all duration-150"
-                            >
-                              {linkLabel(link)}
-                            </button>
-                          ))}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
-
-                {socialSection}
-              </>
-            ) : (
-              <>
-                {/* ── Classic layout (unchanged) ── */}
-                {orderedStreamingLinks.length > 0 && (
-                  <div className="w-full flex flex-col gap-3">
-                    {orderedStreamingLinks.map((link, index) => (
-                      <LinkButton
-                        key={link.id}
-                        link={link}
-                        onPress={() =>
-                          handleLinkPress(link, "streaming", index)
-                        }
-                      />
-                    ))}
-                  </div>
-                )}
-
-                {socialSection}
-              </>
-            )}
-
-            {footer}
-          </div>
-        </div>
-      </div>
-    </div>
+    <PublicReleasePage
+      profile={profile}
+      layoutMode={layoutMode}
+      hero={funnelResolved?.hero ?? null}
+      streamingLinks={streamingLinks}
+      secondaryLinks={secondaryStreamingLinks}
+      secondaryCollapsed={secondaryCollapsed}
+      socialLinks={socialLinks}
+      returnMessage={showReturnBanner ? returnMessage : null}
+      returnLink={returnLink}
+      gradientStyle={gradientStyle}
+      heroLabel={heroLabel}
+      onPreviewPlay={handlePreviewPlay}
+      onLinkPress={(link, section, position, isPrimary) =>
+        handleLinkPress(
+          link,
+          section,
+          position,
+          isFunnel
+            ? {
+                is_primary: isPrimary,
+                funnel_step: section === "social" ? "follow" : "listen",
+              }
+            : undefined,
+          false,
+        )
+      }
+    />
   );
+
 }

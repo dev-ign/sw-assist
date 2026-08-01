@@ -1,6 +1,7 @@
 export type SubscriptionTier = "free" | "rising" | "indie" | "superstar";
 export type SubscriptionStatus = "active" | "cancelled" | "past_due";
 export type AiRole = "user" | "assistant";
+export type ReleaseType = "single" | "ep" | "album" | "mixtape" | "other";
 export type OpportunityType =
   | "playlist_submission"
   | "sync_brief"
@@ -31,6 +32,11 @@ export interface Profile {
   subscription_tier: SubscriptionTier;
   goals: Record<string, unknown> | null;
   page_settings: PageSettings | null;
+  release_title: string | null;
+  release_type: ReleaseType | null;
+  release_date: string | null;
+  is_latest_release: boolean;
+  preview_audio_url: string | null;
   onboarding_completed: boolean;
   created_at: string;
   updated_at: string;
