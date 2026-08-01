@@ -1,0 +1,18 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="youtube-icon logo" clip-path="url(#clip0_0_40)">
+<mask id="mask0_0_40" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+<circle id="Ellipse 5" cx="12" cy="12" r="12" fill="#D9D9D9"/>
+</mask>
+<g mask="url(#mask0_0_40)">
+<g id="Group">
+<path id="Vector" d="M23.47 3.75824C23.1898 2.28001 22.3811 1.12528 21.3459 0.725275C19.4835 0 11.9877 0 11.9877 0C11.9877 0 4.49184 0.021978 2.62943 0.747253C1.59418 1.14726 0.785488 2.30199 0.505353 3.78022C-0.0579875 8.50549 -0.276551 15.7055 0.520745 20.2418C0.800879 21.72 1.60957 22.8747 2.64482 23.2747C4.50723 24 12.003 24 12.003 24C12.003 24 19.4989 24 21.3613 23.2747C22.3965 22.8747 23.2052 21.72 23.4854 20.2418C24.0795 15.5099 24.2626 8.31429 23.47 3.75824Z" fill="#FF0000"/>
+<path id="Vector_2" d="M9.6019 17.1429L15.8202 12L9.6019 6.85715V17.1429Z" fill="white"/>
+</g>
+</g>
+</g>
+<defs>
+<clipPath id="clip0_0_40">
+<rect width="24" height="24" fill="white"/>
+</clipPath>
+</defs>
+</svg>
